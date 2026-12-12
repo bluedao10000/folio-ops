@@ -1,5 +1,5 @@
-import { objects } from "@/src/server/db";
 import { errorResponse } from "@/src/server/db/http";
+import { objects } from "@/src/server/db/objects";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

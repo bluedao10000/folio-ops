@@ -30,7 +30,9 @@ async function readCatalog(): Promise<Catalog> {
     }
   }
   const newReleases = intake.value.filter(ref => episodes.has(key(ref)));
-  return { ...result, newReleases, episodes: [...episodes.values()] };
+  const works = new Map(result.works.map(work => [work.workSlug, work]));
+  for (const { workSlug, workTitle } of episodes.values()) works.set(workSlug, { workSlug, workTitle });
+  return { ...result, newReleases, episodes: [...episodes.values()], works: [...works.values()] };
 }
 
 export async function episodesForBrief(): Promise<Catalog> {

@@ -3,50 +3,21 @@ BEGIN;
 SELECT pg_advisory_xact_lock(hashtext('folio-ops.growth.001'));
 CREATE SCHEMA IF NOT EXISTS growth;
 
-CREATE TABLE IF NOT EXISTS growth.work_licenses (
-  work_slug text PRIMARY KEY CHECK (work_slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
-  work_title text NOT NULL CHECK (btrim(work_title) <> ''),
-  licensor_name text,
-  legal_ticket_no text,
-  license_status text NOT NULL DEFAULT 'UNCONTACTED' CHECK (license_status IN
-    ('UNCONTACTED','NEGOTIATING','CONTRACTING','LICENSED_ORGANIC','LICENSED_COMMERCIAL')),
-  authorized_edition text,
-  valid_until timestamptz,
-  version integer NOT NULL DEFAULT 1 CHECK (version > 0),
-  updated_by text NOT NULL DEFAULT 'system',
+CREATE TABLE IF NOT EXISTS growth.pi_sessions (
+  session_id text PRIMARY KEY,
+  entries_jsonl text NOT NULL DEFAULT '',
+  locked_until timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS licenses_by_status ON growth.work_licenses(license_status,valid_until);
 
-CREATE TABLE IF NOT EXISTS growth.license_history (
-  work_slug text NOT NULL REFERENCES growth.work_licenses(work_slug),
-  version integer NOT NULL, snapshot jsonb NOT NULL,
-  recorded_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (work_slug,version)
-);
-CREATE OR REPLACE FUNCTION growth.record_license() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF TG_OP = 'UPDATE' THEN
-    NEW.version := OLD.version + 1;
-    NEW.updated_at := clock_timestamp();
-  END IF;
-  RETURN NEW;
-END $$;
-CREATE OR REPLACE FUNCTION growth.archive_license() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  INSERT INTO growth.license_history(work_slug,version,snapshot)
-    VALUES (NEW.work_slug,NEW.version,to_jsonb(NEW));
-  RETURN NULL;
-END $$;
-CREATE OR REPLACE TRIGGER license_revision BEFORE UPDATE ON growth.work_licenses
-  FOR EACH ROW EXECUTE FUNCTION growth.record_license();
-CREATE OR REPLACE TRIGGER license_snapshot AFTER INSERT OR UPDATE ON growth.work_licenses
-  FOR EACH ROW EXECUTE FUNCTION growth.archive_license();
-
+-- @upgrade-v1
 CREATE TABLE IF NOT EXISTS growth.packs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   title text NOT NULL CHECK (btrim(title)<>''),
-  work_slug text NOT NULL REFERENCES growth.work_licenses(work_slug),
+  work_slug text NOT NULL CHECK (work_slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
+  work_title text NOT NULL CHECK (btrim(work_title) <> ''),
+  visual_style text NOT NULL DEFAULT 'diagonal_split' CHECK (visual_style IN
+    ('diagonal_split','micro_expression','contrast_comic','clue_board')),
   chapter_slug text NOT NULL CHECK (chapter_slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
   episode integer NOT NULL CHECK (episode > 0),
   character_slug text NOT NULL, character_name text NOT NULL,
@@ -71,18 +42,14 @@ CREATE TABLE IF NOT EXISTS growth.assets (
   slot text NOT NULL CHECK (slot IN ('slide_1_meme','slide_2_chat','social_copy')),
   channel text NOT NULL CHECK (channel IN ('xiaohongshu','bilibili','community','tieba')),
   media_url text, copy_title text, copy_body text, prompt_used text,
-  copyright_status text NOT NULL DEFAULT 'PENDING' CHECK (copyright_status IN ('PENDING','PASS','REVIEW','BLOCK')),
-  copyright_score numeric(5,2) CHECK (copyright_score BETWEEN 0 AND 100),
-  copyright_report jsonb, copyright_mock boolean NOT NULL DEFAULT false,
-  scan_id uuid, scan_started_at timestamptz, checked_at timestamptz,
+  r2_key text GENERATED ALWAYS AS (
+    CASE WHEN slot <> 'social_copy' THEN 'media/' || substring(media_url from 12) || '.png' END
+  ) STORED,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(pack_id,channel,slot),
   CHECK (CASE WHEN slot='social_copy' THEN copy_title IS NOT NULL AND copy_body IS NOT NULL
               ELSE media_url IS NOT NULL END)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS assets_scan_id ON growth.assets(scan_id) WHERE scan_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS assets_scan_queue ON growth.assets(copyright_status,scan_started_at,created_at)
-  WHERE slot<>'social_copy';
 
 CREATE TABLE IF NOT EXISTS growth.pack_links (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -100,11 +67,4 @@ CREATE TABLE IF NOT EXISTS growth.pack_links (
 );
 CREATE INDEX IF NOT EXISTS links_by_campaign ON growth.pack_links(channel,utm_campaign);
 
-CREATE TABLE IF NOT EXISTS growth.approvals (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), session_id text NOT NULL,
-  preview jsonb NOT NULL CHECK (jsonb_typeof(preview)='object'),
-  expires_at timestamptz NOT NULL, confirmed_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS approvals_pending ON growth.approvals(session_id,expires_at) WHERE confirmed_at IS NULL;
 COMMIT;

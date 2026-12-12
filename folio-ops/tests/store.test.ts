@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
-import type { DiffPreview, MetricsUpdate, Pack, Patch } from "../src/contracts/ops-types";
+import type { MetricsUpdate, Pack, PackChange } from "../src/contracts/ops-types";
 import { isolateDemo } from "../scripts/demo-env";
 import { startPostgres } from "../scripts/postgres";
 
@@ -26,7 +26,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await db.pool.query("TRUNCATE growth.approvals, growth.work_licenses CASCADE");
+  await db.pool.query("TRUNCATE growth.pi_sessions, growth.assets, growth.pack_links, growth.packs");
 });
 
 after(async () => {
@@ -74,7 +74,7 @@ function setEnv(context: TestContext, key: string, value: string): void {
   });
 }
 
-async function save(workSlug: string, title = "西都夜宴"): Promise<Pack> {
+async function draft(workSlug: string, title = "西都夜宴"): Promise<Pack> {
   const id = randomUUID();
   const channel = "xiaohongshu";
   const workTitle = "演示作品";
@@ -83,347 +83,189 @@ async function save(workSlug: string, title = "西都夜宴"): Promise<Pack> {
     return { id: assetId, packId: id, channel, slot, mediaUrl: await db.objects.put(assetId, png) };
   }));
   assets.push({ id: randomUUID(), packId: id, channel, slot: "social_copy", copyTitle: title, copyBody: "第一杯酒过后，谁先放下了筷子？" });
-  return db.store.saveDraft({
+  return {
     id, title, workSlug, workTitle, chapterSlug: "episode-11", episode: 11,
     characterSlug: "maomao", characterName: "猫猫", selectedProvider: "gemini", selectedModel: "demo",
     piSessionId: session, hookPrompt: "谁先放下了筷子？", status: "DRAFT", version: 1,
-    createdAt: new Date(0).toISOString(), assets,
+    createdAt: new Date(0).toISOString(), assets, visualStyle: "clue_board",
     link: {
       channel, utmCampaign: "night-banquet", utmContent: id, targetUrl: `https://example.test/work/${workSlug}?utm_content=${id}`,
       clicks: 0, guestTurn1Users: 0, guestTurn2Users: 0, registeredUsers: 0,
     },
-    license: { workSlug, workTitle, licenseStatus: "UNCONTACTED", version: 1 },
-  });
+  };
 }
 
-async function makePlan(packs: Pack[], patch: Patch) {
-  return db.store.preview(session, { packIds: packs.map((pack) => pack.id) }, patch);
-}
-
-function confirm(plan: DiffPreview) {
-  return db.store.confirm({ previewId: plan.id, sessionId: plan.sessionId });
+async function save(workSlug: string, title?: string): Promise<Pack> {
+  return db.store.saveDraft(await draft(workSlug, title));
 }
 
 function hasStatus(status: number) {
   return (error: unknown) => typeof error === "object" && error !== null && "status" in error && error.status === status;
 }
 
-test("replays the migration in real PG17 and only serves private UUID PNGs", async () => {
+test("replays the four-table migration in real PG17 and serves private UUID PNGs", async () => {
   const result = await db.pool.query<{ server_version_num: string }>("SHOW server_version_num");
   assert.equal(result.rows[0].server_version_num.slice(0, 2), "17");
+  const tables = await db.pool.query<{ tablename: string }>(
+    "SELECT tablename FROM pg_tables WHERE schemaname = 'growth' ORDER BY tablename",
+  );
+  assert.deepEqual(tables.rows.map(({ tablename }) => tablename), ["assets", "pack_links", "packs", "pi_sessions"]);
 
   const pack = await save("png-work");
-  const [first, , copy] = pack.assets;
-  assert.equal(first.copyright?.status, "PENDING");
-  assert.equal(copy.copyright, undefined);
-  const assetId = first.id;
-  assert.equal(await db.objects.put(assetId, png), first.mediaUrl);
-  await assert.rejects(() => db.objects.put(assetId, Buffer.concat([png, Buffer.from([0])])), hasStatus(409));
+  const [first, second, copy] = pack.assets;
+  const keys = await db.pool.query<{ r2_key: string | null }>(
+    "SELECT r2_key FROM growth.assets WHERE pack_id = $1 ORDER BY slot", [pack.id],
+  );
+  assert.deepEqual(keys.rows.map(({ r2_key }) => r2_key), [`media/${first.id}.png`, `media/${second.id}.png`, null]);
+  assert.equal(copy.copyTitle, pack.title);
+  assert.equal(await db.objects.put(first.id, png), first.mediaUrl);
+  await assert.rejects(() => db.objects.put(first.id, Buffer.concat([png, Buffer.from([0])])), hasStatus(409));
   await assert.rejects(() => db.objects.put(randomUUID(), Buffer.from("arbitrary")), hasStatus(400));
   await assert.rejects(() => db.objects.get("../../etc/passwd"), hasStatus(400));
 
   const { GET } = await import("../app/api/media/[id]/route");
   const read = (id: string) => GET(new Request("http://localhost/api/media"), { params: Promise.resolve({ id }) });
-  const response = await read(assetId);
+  const response = await read(first.id);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "image/png");
   assert.match(response.headers.get("cache-control") ?? "", /private, no-store/);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
   assert.equal((await read(randomUUID())).status, 404);
 
-  assert.deepEqual((await db.store.list({ workSlug: pack.workSlug, copyrightStatus: "PENDING", channel: "xiaohongshu", search: "西都" }))
-    .map((result) => result.id), [pack.id]);
+  assert.deepEqual(await db.store.list({
+    workSlug: pack.workSlug, visualStyle: "clue_board", channel: "xiaohongshu", search: "西都",
+  }), [pack]);
+  assert.deepEqual(await db.store.list({ visualStyle: "micro_expression" }), []);
   assert.deepEqual(await db.store.list({ packIds: [] }), []);
   assert.deepEqual(await db.store.list({ packIds: [pack.id], minRate: 0 }), []);
   assert.deepEqual(await db.store.list({ packIds: [pack.id], search: "%' OR 1=1" }), []);
 });
 
-test("deduplicates works, increments authorization history, and rejects wrong-session, expired, stale and replayed plans", async () => {
-  const first = await save("shared-work");
-  const second = await save("shared-work", "第二套西都夜宴");
-  const change = { kind: "license", licenseStatus: "LICENSED_ORGANIC", legalTicketNo: "example-ticket" } as const;
-  const time = Date.now();
-  const [plan, stale] = await Promise.all([makePlan([first, second], change), makePlan([first, second], change)]);
-  assert.equal(plan.rows.length, 1);
-  assert.equal(plan.rows[0].id, "shared-work");
-  assert.equal(plan.rows[0].version, 1);
-  assert.equal(plan.rows[0].before.licenseStatus, "UNCONTACTED");
-  assert.equal(plan.rows[0].after.legalTicketNo, "example-ticket");
-  assert(Math.abs(new Date(plan.expiresAt).getTime() - time - 15 * 60_000) < 5_000);
-  await assert.rejects(() => db.store.confirm({ previewId: plan.id, sessionId: randomUUID() }), hasStatus(403));
+test("validates compact drafts, links and stored media before saving", async () => {
+  const pack = await draft("draft-checks", "夜".repeat(20));
+  const [first, second, copy] = pack.assets;
+  await assert.rejects(() => db.store.saveDraft({ ...pack, title: `${pack.title}长` }), hasStatus(400));
+  await assert.rejects(() => db.store.saveDraft({ ...pack, title: "西都\n夜宴" }), hasStatus(400));
+  const withCopy = (overrides: Partial<Pack["assets"][number]>) => ({
+    ...pack, assets: [first, second, { ...copy, ...overrides }],
+  });
+  await assert.rejects(() => db.store.saveDraft(withCopy({ copyTitle: "多线程\u2028分隔" })), hasStatus(400));
+  await assert.rejects(() => db.store.saveDraft(withCopy({ copyBody: "风".repeat(91) })), hasStatus(400));
+  await assert.rejects(() => db.store.saveDraft(withCopy({ packId: randomUUID() })), hasStatus(400));
+  await assert.rejects(() => db.store.saveDraft({
+    ...pack, assets: [{ ...first, mediaUrl: "/api/media/../private" }, second, copy],
+  }), hasStatus(400));
+  await assert.rejects(() => db.store.saveDraft({
+    ...pack, assets: [{ ...first, mediaUrl: `/api/media/${randomUUID()}` }, second, copy],
+  }), hasStatus(404));
+  assert.deepEqual(await db.store.list(), []);
 
-  const results = await Promise.allSettled([confirm(plan), confirm(plan)]);
-  const applied = results.find((result) => result.status === "fulfilled");
-  const replay = results.find((result) => result.status === "rejected");
-  assert(applied && replay);
-  assert(hasStatus(409)(replay.reason));
-  assert.equal(applied.value.length, 2);
-  assert(applied.value.every((pack) => pack.license.version === 2 && pack.license.licenseStatus === "LICENSED_ORGANIC"));
-  await assert.rejects(() => confirm(stale), hasStatus(409));
-
-  const third = await save("shared-work");
-  assert.equal(third.license.version, 2);
-  assert.equal(third.license.legalTicketNo, "example-ticket");
-  const result = await db.pool.query<{ version: number }>(
-    "SELECT version FROM growth.license_history WHERE work_slug = $1 ORDER BY version", [first.workSlug],
-  );
-  assert.deepEqual(result.rows.map((row) => row.version), [1, 2]);
-
-  const expired = await makePlan([first], { kind: "license", licenseStatus: "LICENSED_COMMERCIAL" });
-  await db.pool.query("UPDATE growth.approvals SET expires_at = now() - interval '1 second' WHERE id = $1", [expired.id]);
-  await assert.rejects(() => confirm(expired), hasStatus(409));
-  assert.equal((await db.store.get(first.id))?.license.licenseStatus, "LICENSED_ORGANIC");
+  const saved = await db.store.saveDraft(withCopy({ copyBody: "风".repeat(90) }));
+  assert.equal(saved.assets[2].copyBody, "风".repeat(90));
+  assert.equal(saved.visualStyle, "clue_board");
+  assert.equal(saved.workTitle, pack.workTitle);
+  await assert.rejects(() => db.store.saveDraft(pack), hasStatus(409));
 });
 
-test("lists and updates persisted authorizations for works without packs", async () => {
-  await db.pool.query(`
-    INSERT INTO growth.work_licenses (work_slug, work_title, license_status)
-    VALUES ('standalone-work', 'Archive 夜航', 'NEGOTIATING')
-  `);
-  const filter = { search: "ARCHIVE 夜航", licenseStatus: "NEGOTIATING" } as const;
-  const [original] = await db.store.listLicenses(filter);
-  assert.equal(original.workSlug, "standalone-work");
-  assert.equal(original.version, 1);
-  assert.deepEqual(await db.store.listLicenses({ search: "STANDALONE-WORK" }), [original]);
-  assert.deepEqual(await db.store.listLicenses({ ...filter, licenseStatus: "UNCONTACTED" }), []);
-  assert.deepEqual(await db.store.listLicenses({ packIds: [] }), []);
-  assert.deepEqual(await db.store.listLicenses({ ...filter, channel: "community" }), []);
+test("updates pack status directly with an external post URL and preserves publication history", async () => {
+  const publishedDraft = await save("direct-post");
+  const approvedDraft = await save("approve");
+  const archivedDraft = await save("archive");
+  const { POST } = await import("../app/api/packs/route");
+  const post = (changes: object[]) => POST(request("/api/packs", { changes }));
+  const publish: PackChange = { packId: publishedDraft.id, version: 1, status: "PUBLISHED" };
+  const approve: PackChange = { packId: approvedDraft.id, version: 1, status: "APPROVED" };
+  const archive: PackChange = { packId: archivedDraft.id, version: 1, status: "ARCHIVED" };
 
-  const plan = await db.store.preview(session, filter, { kind: "license", licenseStatus: "CONTRACTING" });
-  assert.equal(plan.rows.length, 1);
-  assert.equal(plan.rows[0].id, original.workSlug);
-  assert.equal(plan.rows[0].version, 1);
-  assert.equal(plan.rows[0].before.licenseStatus, "NEGOTIATING");
-  assert.deepEqual(await db.store.listLicenses(filter), [original]);
-  assert.deepEqual(await confirm(plan), []);
-  const [updated] = await db.store.listLicenses({ workSlug: original.workSlug });
-  assert.equal(updated.version, 2);
-  assert.equal(updated.licenseStatus, "CONTRACTING");
-});
-
-test("preserves pack filtering and requires all explicit pack IDs when targeting licenses", async () => {
-  const selected = await save("pack-work", "仅图文包标题");
-  const other = await save("pack-work");
-  await db.store.metrics([{
-    utmContent: selected.id, syncedAt: "2026-01-01T00:00:00.000Z",
-    clicks: 10, guestTurn1Users: 4, guestTurn2Users: 0, registeredUsers: 0,
-  }]);
-  await db.store.scan(other.assets[0].id);
-  const filter = { status: "DRAFT", channel: "xiaohongshu", copyrightStatus: "PASS", minRate: 0.4 } as const;
-  const change = { kind: "license", licenseStatus: "NEGOTIATING" } as const;
-  assert.deepEqual(await db.store.listLicenses(filter), []);
-  assert.deepEqual(await db.store.listLicenses({ search: selected.title }), [selected.license]);
-  const byTitle = await db.store.preview(session, { search: selected.title }, change);
-  assert.deepEqual(byTitle.rows.map(row => row.id), [selected.workSlug]);
-  assert.deepEqual(await db.store.listLicenses({ search: selected.title, packIds: [other.id] }), []);
-  await assert.rejects(() => db.store.preview(session, filter, change), hasStatus(409));
-
-  await db.store.scan(selected.assets[0].id);
-  assert.deepEqual(await db.store.listLicenses(filter), [selected.license]);
-  assert.deepEqual(await db.store.listLicenses({ ...filter, status: "APPROVED" }), []);
-  await assert.rejects(() => db.store.preview(session, { ...filter, packIds: [selected.id, other.id] }, change), hasStatus(404));
-  await assert.rejects(() => db.store.preview(session, { ...filter, packIds: [randomUUID()] }, change), hasStatus(404));
-  const plan = await db.store.preview(session, filter, change);
-  assert.deepEqual((await confirm(plan)).map((pack) => pack.id), [selected.id]);
-});
-
-test("confirms a new catalog authorization once and retains it when a draft is created later", async () => {
-  const workSlug = "kusuriya-s3-2026";
-  const workTitle = "药屋少女的呢喃 第三季";
-  const filters = { workSlug, search: "药屋少女", licenseStatus: "UNCONTACTED" } as const;
-  const change = { kind: "license", licenseStatus: "LICENSED_ORGANIC", legalTicketNo: "example-ticket" } as const;
-  const { POST: preview } = await import("../app/api/preview/route");
-  const path = "/api/preview";
-  const input = { sessionId: session, filters, patch: change };
-  assert.equal((await preview(request(path, { ...input, filters: { workSlug: "unknown-work" } }))).status, 404);
-  assert.equal((await preview(request(path, { ...input, patch: { ...change, workTitle: "伪造标题" } }))).status, 400);
-  assert.equal((await preview(request(path, { ...input, filters: { workSlug, channel: "community" } }))).status, 409);
-  assert.equal((await preview(request(path, { ...input, filters: { workSlug, packIds: [] } }))).status, 409);
-
-  const response = await preview(request(path, input));
-  assert.equal(response.status, 200);
-  const first = await response.json() as DiffPreview;
-  const racing = await db.store.preview(session, filters, { kind: "license", licenseStatus: "CONTRACTING" });
-  assert.deepEqual(first.rows.map(({ id, label, version, before }) => ({ id, label, version, status: before.licenseStatus })), [
-    { id: workSlug, label: workTitle, version: 0, status: "" },
-  ]);
-  assert.equal(racing.rows[0].version, 0);
-  assert.deepEqual(await db.store.listLicenses(), []);
-  const pendingHistory = await db.pool.query("SELECT version FROM growth.license_history WHERE work_slug = $1", [workSlug]);
-  assert.equal(pendingHistory.rowCount, 0);
-
-  const competitors = [first, racing];
-  const results = await Promise.allSettled(competitors.map(confirm));
-  const winningIndex = results.findIndex((result) => result.status === "fulfilled");
-  const failure = results.find((result) => result.status === "rejected");
-  assert(winningIndex >= 0 && failure && hasStatus(409)(failure.reason));
-  assert.deepEqual(results[winningIndex], { status: "fulfilled", value: [] });
-  const winningPatch = competitors[winningIndex].patch;
-  assert(winningPatch.kind === "license");
-  const [license] = await db.store.listLicenses();
-  assert.equal(license.workTitle, workTitle);
-  assert.equal(license.version, 1);
-  assert.equal(license.licenseStatus, winningPatch.licenseStatus);
-  assert.equal(license.legalTicketNo, winningPatch.legalTicketNo);
-  const draft = await save(workSlug);
-  assert.deepEqual(draft.license, license);
-  const history = await db.pool.query<{ version: number; status: string }>(`
-    SELECT version, snapshot->>'license_status' AS status
-    FROM growth.license_history WHERE work_slug = $1
-  `, [workSlug]);
-  assert.deepEqual(history.rows, [{ version: 1, status: license.licenseStatus }]);
-  await assert.rejects(() => confirm(competitors[winningIndex]), hasStatus(409));
-});
-
-test("rolls back a new authorization and its history if recording confirmation fails", async () => {
-  const workSlug = "cowboy-bebop-tv";
-  const plan = await db.store.preview(session, { workSlug }, { kind: "license", licenseStatus: "UNCONTACTED" });
-  assert.equal(plan.rows[0].version, 0);
-  await db.pool.query("ALTER TABLE growth.approvals ADD CONSTRAINT test_confirmation CHECK (confirmed_at IS NULL)");
-  try {
-    await assert.rejects(() => confirm(plan), { code: "23514" });
-    assert.deepEqual(await db.store.listLicenses({ workSlug }), []);
-    const history = await db.pool.query("SELECT version FROM growth.license_history WHERE work_slug = $1", [workSlug]);
-    assert.equal(history.rowCount, 0);
-  } finally {
-    await db.pool.query("ALTER TABLE growth.approvals DROP CONSTRAINT test_confirmation");
+  assert.equal((await post([publish])).status, 400);
+  const credentials = new URL("https://example.test/");
+  credentials.username = "editor";
+  credentials.password = randomUUID();
+  for (const externalPostUrl of ["javascript:alert(1)", "//example.test", credentials.href]) {
+    assert.equal((await post([{ ...publish, externalPostUrl }])).status, 400);
   }
-  assert.deepEqual(await confirm(plan), []);
-  assert.equal((await db.store.listLicenses({ workSlug }))[0]?.version, 1);
-});
+  const externalPostUrl = "https://example.test/post";
+  assert.equal((await post([{ ...approve, externalPostUrl }])).status, 400);
+  assert.equal((await post([approve, { ...approve, packId: approve.packId.toUpperCase() }])).status, 400);
+  assert.equal((await post([{ ...archive, packId: randomUUID() }, approve])).status, 404);
+  assert.equal((await db.store.get(approvedDraft.id))?.status, "DRAFT");
 
-test("uses the trusted weekly title for scheduled works without playable episodes", async (context) => {
-  const paths: string[] = [];
-  const endpoint = await localServer(context, async (request, response) => {
-    paths.push(request.url ?? "");
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      items: [{
-        work: "night-train", workName: "夜班车", chapter: "episode-1", episode: 1,
-        href: "/", airedAt: "2099-12-14T02:00:00Z", status: "scheduled",
-      }],
-    }));
-  });
-  setEnv(context, "OPS_DEMO", "0");
-  setEnv(context, "CONTENT_API_URL", endpoint);
-  const plan = await db.store.preview(session, { workSlug: "night-train" }, {
-    kind: "license", licenseStatus: "NEGOTIATING",
-  });
-  assert.equal(plan.rows[0].label, "夜班车");
-  assert.equal(plan.rows[0].version, 0);
-  assert.deepEqual(paths, ["/api/v1/knowledge/weekly-updates?region=cn"]);
-  assert.deepEqual(await confirm(plan), []);
-  assert.equal((await db.store.listLicenses({ workSlug: "night-train" }))[0]?.workTitle, "夜班车");
-});
-
-test("gates confirmation on two image receipts and separately enforces publication and archival", async (context) => {
-  const draft = await save("status-work");
-  const secondDraft = await save("status-work");
-  const { POST: preview } = await import("../app/api/preview/route");
-  const { POST: approve } = await import("../app/api/approve/route");
-  const path = "/api/preview";
-  const planInput = { sessionId: session, filters: { packIds: [draft.id] }, patch: { kind: "pack", status: "APPROVED" } };
-  const previewResponse = await preview(request(path, planInput));
-  assert.equal(previewResponse.status, 200);
-  const plan = await previewResponse.json() as DiffPreview;
-  assert.equal(plan.rows[0].after.status, "APPROVED");
-  assert.equal((await preview(request(path, { ...planInput, extra: true }))).status, 400);
-  assert.equal((await approve(request("/api/approve", { sessionId: session, previewId: plan.id }))).status, 409);
-  await assert.rejects(() => makePlan([draft], { kind: "pack", status: "PUBLISHED" }), hasStatus(409));
-
-  const images = draft.assets.filter((asset) => asset.slot !== "social_copy");
-  const receipts = await Promise.all(images.map((asset) => db.store.scan(asset.id)));
-  assert(receipts.every((receipt) => receipt.mock && receipt.status === "PASS" && receipt.report?.source === "mock"));
-
-  const batch = await makePlan([draft, secondDraft], { kind: "pack", status: "APPROVED" });
-  await assert.rejects(() => confirm(batch), hasStatus(409));
-  assert.equal((await db.store.get(draft.id))?.status, "DRAFT");
-
-  const approvedResponse = await approve(request("/api/approve", { sessionId: session, previewId: plan.id }));
-  assert.equal(approvedResponse.status, 200);
-  const { packs: [approved] } = await approvedResponse.json() as { packs: Pack[] };
-  assert.equal(approved.status, "APPROVED");
-  assert.equal(approved.version, 2);
-
-  const publish = { kind: "pack", status: "PUBLISHED", externalPostUrl: "https://example.test/posts/one" } as const;
-  const unauthorized = await makePlan([approved], publish);
-  await assert.rejects(() => confirm(unauthorized), hasStatus(409));
-  await confirm(await makePlan([approved], { kind: "license", licenseStatus: "LICENSED_COMMERCIAL" }));
-  await assert.rejects(() => confirm(unauthorized), hasStatus(409));
-
-  const publication = await makePlan([approved], publish);
-  setEnv(context, "OPS_DEMO", "0");
-  await assert.rejects(() => confirm(publication), hasStatus(409));
-  process.env.OPS_DEMO = "1";
-  const [published] = await confirm(publication);
+  const response = await post([{ ...publish, externalPostUrl }, approve, archive]);
+  assert.equal(response.status, 200);
+  const { packs } = await response.json() as { packs: Pack[] };
+  const byId = new Map(packs.map((pack) => [pack.id, pack]));
+  const published = byId.get(publishedDraft.id);
+  assert(published?.publishedAt);
   assert.equal(published.status, "PUBLISHED");
-  assert.equal(published.link.externalPostUrl, publish.externalPostUrl);
-  assert(published.publishedAt);
-  const [archived] = await confirm(await makePlan([published], { kind: "pack", status: "ARCHIVED" }));
-  assert.equal(archived.status, "ARCHIVED");
-  assert.equal(archived.publishedAt, published.publishedAt);
-  assert.equal((await confirm(await makePlan([secondDraft], { kind: "pack", status: "ARCHIVED" })))[0].status, "ARCHIVED");
+  assert.equal(published.link.externalPostUrl, externalPostUrl);
+  assert.equal(byId.get(approvedDraft.id)?.status, "APPROVED");
+  assert.equal(byId.get(archivedDraft.id)?.status, "ARCHIVED");
+  assert(packs.every(({ version }) => version === 2));
+
+  assert.equal((await post([{ ...approve, version: 2, status: "PUBLISHED", externalPostUrl }])).status, 200);
+  assert.equal((await post([{ ...archive, version: 2, status: "APPROVED" }])).status, 409);
+  const [afterArchive] = await db.store.update([{ packId: published.id, version: published.version, status: "ARCHIVED" }]);
+  assert.equal(afterArchive.publishedAt, published.publishedAt);
+  assert.equal(afterArchive.link.externalPostUrl, externalPostUrl);
 });
 
-test("shares a durable scan ID across retries and accepts each authenticated terminal callback once", async (context) => {
-  const calls: { authorization?: string; body: Record<string, unknown> }[] = [];
-  let status = 202;
-  const endpoint = await localServer(context, async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    calls.push({ authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-    response.writeHead(status, { "content-type": "application/json" })
-      .end(status === 200 ? JSON.stringify({ status: "PASS", score: 6.28 }) : undefined);
-  });
-  const token = randomUUID();
-  setEnv(context, "COPYRIGHT_ENGINE_URL", `${endpoint}/scan`);
-  setEnv(context, "COPYRIGHT_ENGINE_TOKEN", token);
-  setEnv(context, "COPYRIGHT_CALLBACK_URL", "https://ops.example.test/api/copyright/callback");
+test("locks optimistic batch updates in a consistent order and never applies a partial stale write", async () => {
+  const first = await save("pack-first");
+  const second = await save("pack-second");
+  const changes: PackChange[] = [
+    { packId: first.id, version: first.version, status: "APPROVED" },
+    { packId: second.id, version: second.version, status: "APPROVED" },
+  ];
+  const outcomes = await Promise.allSettled([db.store.update(changes), db.store.update([...changes].reverse())]);
+  assert.equal(outcomes.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = outcomes.find((result) => result.status === "rejected");
+  assert(rejected && hasStatus(409)(rejected.reason));
 
-  const pack = await save("async-work");
-  const [one, two] = pack.assets;
-  const results = await Promise.all([db.store.scan(one.id), db.store.scan(one.id)]);
-  assert(results.every((receipt) => !receipt.mock && receipt.status === "PENDING"));
-  assert.equal(calls.length, 1);
-  const [{ body: started, authorization }] = calls;
-  assert.equal(started.assetId, one.id);
-  assert.equal(started.mimeType, "image/png");
-  assert.equal(started.imageBase64, png.toString("base64"));
-  assert.equal(started.callbackUrl, "https://ops.example.test/api/copyright/callback");
-  assert.equal(authorization, `Bearer ${token}`);
+  await assert.rejects(() => db.store.update([
+    { packId: first.id, version: first.version + 1, status: "ARCHIVED" },
+    { packId: second.id, version: second.version, status: "ARCHIVED" },
+  ]), hasStatus(409));
+  const after = await db.store.list({ packIds: [first.id, second.id] });
+  assert(after.every(({ status, version }) => status === "APPROVED" && version === 2));
+});
 
-  const { POST: callback } = await import("../app/api/copyright/callback/route");
-  const path = "/api/copyright/callback";
-  const payload = { scanId: started.scanId, assetId: one.id, status: "PASS", score: 2.75, report: { matches: [] } };
-  assert.equal((await callback(request(path, payload, "wrong"))).status, 401);
-  assert.equal((await callback(request(path, { ...payload, assetId: two.id }, token))).status, 409);
-  assert.equal((await callback(request(path, { ...payload, unexpected: 1 }, token))).status, 400);
-  const success = await callback(request(path, payload, token));
-  assert.equal(success.status, 200);
-  assert.deepEqual(await success.json(), { assetId: one.id, status: "PASS", mock: false, score: 2.75, report: { matches: [] } });
-  assert.equal((await callback(request(path, { ...payload, status: "BLOCK" }, token))).status, 409);
+test("persists Pi JSONL under a six-minute lease and fences stale or expired turns", async () => {
+  const id = randomUUID();
+  await assert.rejects(() => db.store.acquireSession(id, true), hasStatus(404));
+  await assert.rejects(() => db.store.acquireSession("../invalid", false), hasStatus(400));
+  const started = Date.now();
+  const created = await db.store.acquireSession(id, false);
+  assert.equal(created.entries, "");
+  assert(Date.parse(created.lease) >= started + 360_000 - 1);
+  assert(Date.parse(created.lease) <= Date.now() + 360_000);
+  await assert.rejects(() => db.store.acquireSession(id, false), hasStatus(409));
+  await assert.rejects(() => db.store.acquireSession(id, true), hasStatus(409));
 
-  status = 502;
-  const unavailable = await db.store.scan(two.id);
-  assert.equal(unavailable.status, "PENDING");
-  assert.deepEqual(unavailable.report, { reason: "ENGINE_UNAVAILABLE" });
-  assert.equal(unavailable.mock, false);
-  const previous = calls.find((call) => call.body.assetId === two.id)?.body.scanId;
-  assert.equal(typeof previous, "string");
+  const entries = '{"type":"message","content":"会话"}\n';
+  await db.store.finishSession(id, created.lease, entries);
+  const outcomes = await Promise.allSettled([db.store.acquireSession(id, true), db.store.acquireSession(id, true)]);
+  const resumed = outcomes.find((result) => result.status === "fulfilled");
+  const busy = outcomes.find((result) => result.status === "rejected");
+  assert(resumed);
+  assert(busy && hasStatus(409)(busy.reason));
+  assert.equal(resumed.value.entries, entries);
+  assert(Date.parse(resumed.value.lease) > Date.parse(created.lease));
+  await assert.rejects(() => db.store.finishSession(id, created.lease, "stale"), hasStatus(409));
 
-  await db.pool.query("UPDATE growth.assets SET scan_started_at = now() - interval '3 minutes' WHERE id = $1", [two.id]);
-  const undispatched = await save("undispatched-work");
-  status = 200;
-  await db.resumeCopyrightScans();
-  const retried = calls.filter((call) => call.body.assetId === two.id);
-  assert.equal(retried.length, 2);
-  assert.equal(retried[1].body.scanId, previous);
-  assert.equal((await db.store.get(pack.id))?.assets[1].copyright?.score, 6.28);
-  const restarted = await db.store.get(undispatched.id);
-  assert(restarted?.assets.slice(0, 2).every((asset) => asset.copyright?.status === "PASS"));
-  const [approved] = await confirm(await makePlan([pack], { kind: "pack", status: "APPROVED" }));
-  await confirm(await makePlan([approved], { kind: "license", licenseStatus: "LICENSED_ORGANIC" }));
-  setEnv(context, "OPS_DEMO", "0");
-  assert.equal((await confirm(await makePlan([approved], { kind: "pack", status: "PUBLISHED" })))[0].status, "PUBLISHED");
+  const expired = await db.pool.query<{ locked_until: Date }>(`
+    UPDATE growth.pi_sessions
+    SET locked_until = date_trunc('milliseconds', clock_timestamp()) - interval '1 second'
+    WHERE session_id = $1 RETURNING locked_until
+  `, [id]);
+  await assert.rejects(() => db.store.finishSession(id, expired.rows[0].locked_until.toISOString(), "expired"), hasStatus(409));
+  const recovered = await db.store.acquireSession(id, true);
+  assert.equal(recovered.entries, entries);
+  await db.store.finishSession(id, recovered.lease);
+  const next = await db.store.acquireSession(id, true);
+  assert.equal(next.entries, entries);
+  assert(Date.parse(next.lease) > Date.parse(recovered.lease));
+  await db.store.finishSession(id, next.lease, "");
+  assert.equal((await db.store.acquireSession(id, true)).entries, "");
 });
 
 test("authenticates cumulative metrics, rejects stale/invalid batches, and polls a configured snapshot feed", async (context) => {
@@ -507,41 +349,6 @@ test("queries first live releases within the current Shanghai calendar day", asy
   await assert.rejects(() => db.todayReleases(), hasStatus(503));
 });
 
-test("rechecks a simulated receipt once with a real adapter and never converts an outstanding scan to mock PASS", async (context) => {
-  const draft = await save("adapter-work");
-  const [one, two] = draft.assets.filter((asset) => asset.slot !== "social_copy");
-  setEnv(context, "COPYRIGHT_MOCK_STATUS", "REVIEW");
-  const pendingReview = await db.store.scan(one.id);
-  assert.equal(pendingReview.status, "REVIEW");
-  assert(pendingReview.mock);
-  process.env.COPYRIGHT_MOCK_STATUS = "BLOCK";
-  const rejected = await db.store.scan(two.id);
-  assert.equal(rejected.status, "BLOCK");
-  const preview = await makePlan([draft], { kind: "pack", status: "APPROVED" });
-  await assert.rejects(() => confirm(preview), hasStatus(409));
-
-  const endpoint = await localServer(context, async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const { assetId } = JSON.parse(Buffer.concat(chunks).toString());
-    if (assetId === two.id) response.writeHead(202).end();
-    else response.writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ status: "PASS", score: 0.5 }));
-  });
-  setEnv(context, "COPYRIGHT_ENGINE_URL", endpoint);
-  setEnv(context, "COPYRIGHT_ENGINE_TOKEN", randomUUID());
-  const actual = await db.store.scan(one.id);
-  assert.equal(actual.status, "PASS");
-  assert.equal(actual.mock, false);
-  assert.equal((await db.store.scan(two.id)).status, "PENDING");
-  await db.pool.query("UPDATE growth.assets SET scan_started_at = now() - interval '5 minutes' WHERE id = $1", [two.id]);
-  process.env.COPYRIGHT_ENGINE_URL = "";
-  process.env.COPYRIGHT_MOCK_STATUS = "PASS";
-  await db.resumeCopyrightScans();
-  assert.equal((await db.store.scan(two.id)).status, "PENDING");
-  await assert.rejects(() => confirm(preview), hasStatus(409));
-});
-
 test("cancels a Pi turn, refuses concurrent reuse and unlocks the same session for the next turn", { timeout: 30_000 }, async () => {
   const { runChat } = await import("../src/server/pi");
   const signal = new AbortController();
@@ -552,7 +359,7 @@ test("cancels a Pi turn, refuses concurrent reuse and unlocks the same session f
   }, signal.signal);
   const first = events[0];
   assert(first?.type === "session");
-  const next = { message: "/assets", sessionId: first.sessionId, provider: "openai", mode: "assets" } as const;
+  const next = { message: "/assets", sessionId: first.sessionId, provider: "openai", mode: "gallery" } as const;
   const duplicate: typeof events = [];
   await runChat(next, event => duplicate.push(event), AbortSignal.timeout(10_000));
   assert.deepEqual(duplicate.map(event => event.type), ["session", "error", "done"]);
@@ -562,7 +369,7 @@ test("cancels a Pi turn, refuses concurrent reuse and unlocks the same session f
   assert.equal(events.filter(event => event.type === "done").length, 1);
   const resumed: typeof events = [];
   await runChat(next, event => resumed.push(event), AbortSignal.timeout(10_000));
-  assert(!resumed.some(event => event.type === "error"));
+  assert.deepEqual(resumed.filter(event => event.type === "error"), []);
   assert(resumed.some(event => event.type === "artifact" && event.artifact.kind === "records"));
   assert.equal(resumed.at(-1)?.type, "done");
   assert.equal((await db.store.list()).length, 0);

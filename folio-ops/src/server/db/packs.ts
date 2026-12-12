@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { providers, type Asset, type CopyrightStatus, type License, type Pack, type PackFilters } from "../../contracts/ops-types";
-import { mediaObjectId, objects } from "./objects";
+import { providers, type Asset, type Pack, type PackChange, type PackFilters } from "../../contracts/ops-types";
 import { inTransaction, pool, requireDatabase, type Database } from "./postgres";
-import { channels, httpUrl, OpsError, packFilters, parseOps, slug, text, uuid } from "./validation";
+import { canUpdatePackStatus, channels, httpUrl, mediaUrl, OpsError, packChangesRequest, packFilters, parseOps, slug, text, uuid, visualStyle } from "./validation";
 
 type AssetRow = {
   id: string;
@@ -13,26 +12,13 @@ type AssetRow = {
   copy_title: string | null;
   copy_body: string | null;
   prompt_used: string | null;
-  copyright_status: CopyrightStatus;
-  copyright_score: number | null;
-  copyright_report: Record<string, unknown> | null;
-  copyright_mock: boolean;
 };
 
-type LicenseRow = {
-  work_slug: string;
-  work_title: string;
-  license_status: License["licenseStatus"];
-  license_version: number;
-  licensor_name: string | null;
-  legal_ticket_no: string | null;
-  authorized_edition: string | null;
-  valid_until: Date | null;
-};
-
-type PackRow = LicenseRow & {
+type PackRow = {
   id: string;
   title: string;
+  work_slug: string;
+  work_title: string;
   chapter_slug: string;
   episode: number;
   character_slug: string;
@@ -41,6 +27,7 @@ type PackRow = LicenseRow & {
   selected_model: string;
   pi_session_id: string;
   hook_prompt: string;
+  visual_style: Pack["visualStyle"];
   status: Pack["status"];
   version: number;
   created_at: Date;
@@ -68,26 +55,6 @@ function assetFromRow(row: AssetRow): Asset {
     copyTitle: row.copy_title ?? undefined,
     copyBody: row.copy_body ?? undefined,
     promptUsed: row.prompt_used ?? undefined,
-    copyright: row.slot === "social_copy" ? undefined : {
-      assetId: row.id,
-      status: row.copyright_status,
-      score: row.copyright_score ?? undefined,
-      report: row.copyright_report ?? undefined,
-      mock: row.copyright_mock,
-    },
-  };
-}
-
-function licenseFromRow(row: LicenseRow): License {
-  return {
-    workSlug: row.work_slug,
-    workTitle: row.work_title,
-    licenseStatus: row.license_status,
-    version: row.license_version,
-    licensorName: row.licensor_name ?? undefined,
-    legalTicketNo: row.legal_ticket_no ?? undefined,
-    authorizedEdition: row.authorized_edition ?? undefined,
-    validUntil: row.valid_until?.toISOString(),
   };
 }
 
@@ -105,6 +72,7 @@ function packFromRow(row: PackRow): Pack {
     selectedModel: row.selected_model,
     piSessionId: row.pi_session_id,
     hookPrompt: row.hook_prompt,
+    visualStyle: row.visual_style,
     status: row.status,
     version: row.version,
     createdAt: row.created_at.toISOString(),
@@ -122,27 +90,7 @@ function packFromRow(row: PackRow): Pack {
       registeredUsers: row.registered_users,
       syncedAt: row.synced_at?.toISOString(),
     },
-    license: licenseFromRow(row),
   };
-}
-
-function packPredicates(filter: PackFilters, bind: (value: unknown) => string): string[] {
-  const where: string[] = [];
-  if (filter.packIds) where.push(`p.id = ANY(${bind(filter.packIds)}::uuid[])`);
-  if (filter.status) where.push(`p.status = ${bind(filter.status)}`);
-  if (filter.channel) where.push(`l.channel = ${bind(filter.channel)}`);
-  if (filter.copyrightStatus) {
-    where.push(`EXISTS (SELECT 1 FROM growth.assets AS a
-      WHERE a.pack_id = p.id AND a.slot <> 'social_copy' AND a.copyright_status = ${bind(filter.copyrightStatus)})`);
-  }
-  if (filter.minRate !== undefined) {
-    where.push(`l.guest_turn1_users::numeric / NULLIF(l.clicks, 0) >= ${bind(filter.minRate)}`);
-  }
-  if (filter.search) {
-    where.push(`strpos(lower(concat_ws(' ', p.title, p.work_slug, w.work_title,
-      p.chapter_slug, p.character_name, p.hook_prompt)), lower(${bind(filter.search)})) > 0`);
-  }
-  return where;
 }
 
 export async function listPacks(filters: PackFilters = {}, database: Database = pool): Promise<Pack[]> {
@@ -150,20 +98,27 @@ export async function listPacks(filters: PackFilters = {}, database: Database = 
   const filter = parseOps(packFilters, filters);
   const values: unknown[] = [];
   const bind = (value: unknown) => `$${values.push(value)}`;
-  const where = packPredicates(filter, bind);
+  const where: string[] = [];
+  if (filter.packIds) where.push(`p.id = ANY(${bind(filter.packIds)}::uuid[])`);
+  if (filter.status) where.push(`p.status = ${bind(filter.status)}`);
+  if (filter.channel) where.push(`l.channel = ${bind(filter.channel)}`);
   if (filter.workSlug) where.push(`p.work_slug = ${bind(filter.workSlug)}`);
-  if (filter.licenseStatus) where.push(`w.license_status = ${bind(filter.licenseStatus)}`);
+  if (filter.visualStyle) where.push(`p.visual_style = ${bind(filter.visualStyle)}`);
+  if (filter.minRate !== undefined) {
+    where.push(`l.guest_turn1_users::numeric / NULLIF(l.clicks, 0) >= ${bind(filter.minRate)}`);
+  }
+  if (filter.search) {
+    where.push(`strpos(lower(concat_ws(' ', p.title, p.work_slug, p.work_title,
+      p.chapter_slug, p.character_name, p.hook_prompt)), lower(${bind(filter.search)})) > 0`);
+  }
   const result = await database.query<PackRow>(`
-    SELECT p.*, w.work_title, w.license_status, w.version AS license_version,
-      w.licensor_name, w.legal_ticket_no, w.authorized_edition, w.valid_until,
-      l.channel, l.utm_campaign, l.utm_content, l.target_url, l.external_post_url,
+    SELECT p.*, l.channel, l.utm_campaign, l.utm_content, l.target_url, l.external_post_url,
       l.clicks, l.guest_turn1_users, l.guest_turn2_users, l.registered_users, l.synced_at,
       COALESCE((
         SELECT jsonb_agg(to_jsonb(a) ORDER BY a.slot)
         FROM growth.assets AS a WHERE a.pack_id = p.id
       ), '[]'::jsonb) AS assets
     FROM growth.packs AS p
-    JOIN growth.work_licenses AS w USING (work_slug)
     JOIN growth.pack_links AS l ON l.pack_id = p.id
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ORDER BY p.created_at DESC, p.id
@@ -171,60 +126,18 @@ export async function listPacks(filters: PackFilters = {}, database: Database = 
   return result.rows.map(packFromRow);
 }
 
-async function queryLicenses(filters: PackFilters, includePackIds: boolean) {
-  requireDatabase();
-  const filter = parseOps(packFilters, filters);
-  const values: unknown[] = [];
-  const bind = (value: unknown) => `$${values.push(value)}`;
-  const where: string[] = [];
-  if (filter.workSlug) where.push(`w.work_slug = ${bind(filter.workSlug)}`);
-  if (filter.licenseStatus) where.push(`w.license_status = ${bind(filter.licenseStatus)}`);
-  const packWhere = packPredicates(filter, bind);
-  const matchingPacks = `
-    SELECT p.id FROM growth.packs AS p
-    JOIN growth.pack_links AS l ON l.pack_id = p.id
-    WHERE ${["p.work_slug = w.work_slug", ...packWhere].join(" AND ")}
-  `;
-  if (packWhere.length) {
-    const matchesPack = includePackIds ? "cardinality(m.pack_ids) > 0" : `EXISTS (${matchingPacks})`;
-    // A search on its own also matches works that have no packs. Other pack filters must match the same pack.
-    if (filter.search && packWhere.length === 1) {
-      where.push(`(strpos(lower(concat_ws(' ', w.work_slug, w.work_title)), lower(${bind(filter.search)})) > 0
-        OR ${matchesPack})`);
-    } else {
-      where.push(matchesPack);
-    }
-  }
-
-  return pool.query<LicenseRow & { pack_ids?: string[] }>(`
-    SELECT w.work_slug, w.work_title, w.license_status, w.version AS license_version,
-      w.licensor_name, w.legal_ticket_no, w.authorized_edition, w.valid_until
-      ${includePackIds ? ", m.pack_ids" : ""}
-    FROM growth.work_licenses AS w
-    ${includePackIds ? `CROSS JOIN LATERAL (SELECT ARRAY(${matchingPacks}) AS pack_ids) AS m` : ""}
-    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-    ORDER BY w.work_slug
-  `, values);
-}
-
-export async function listLicenses(filters: PackFilters = {}): Promise<License[]> {
-  const result = await queryLicenses(filters, false);
-  return result.rows.map(licenseFromRow);
-}
-
-export async function listLicenseTargets(filters: PackFilters) {
-  const result = await queryLicenses(filters, true);
-  return result.rows.map((row) => ({ license: licenseFromRow(row), packIds: row.pack_ids ?? [] }));
-}
-
 export async function getPack(id: string): Promise<Pack | null> {
   const [pack] = await listPacks({ packIds: [id] });
   return pack ?? null;
 }
 
+const shortTitle = z.string().refine((value) => !/[\n\r\u000b\u000c\u0085\u2028\u2029]/u.test(value))
+  .pipe(text(40)).refine((value) => [...value].length <= 20);
+const shortBody = text(180).refine((value) => [...value].length <= 90);
+
 const draftSchema = z.object({
   id: uuid,
-  title: text(300),
+  title: shortTitle,
   workSlug: slug,
   workTitle: text(300),
   chapterSlug: slug,
@@ -235,15 +148,16 @@ const draftSchema = z.object({
   selectedModel: text(240),
   piSessionId: uuid,
   hookPrompt: text(600),
+  visualStyle,
   status: z.literal("DRAFT"),
   assets: z.array(z.object({
     id: uuid,
     packId: uuid,
     slot: z.enum(["slide_1_meme", "slide_2_chat", "social_copy"]),
     channel: channels,
-    mediaUrl: text(200).optional(),
-    copyTitle: text(300).optional(),
-    copyBody: text(12_000).optional(),
+    mediaUrl: mediaUrl.optional(),
+    copyTitle: shortTitle.optional(),
+    copyBody: shortBody.optional(),
     promptUsed: text(20_000).optional(),
   })).length(3),
   link: z.object({
@@ -254,7 +168,7 @@ const draftSchema = z.object({
   }),
 });
 
-export async function saveDraft(pack: Pack): Promise<Pack> {
+export function parseDraft(pack: Pack) {
   const draft = parseOps(draftSchema, pack);
   const { assets, link } = draft;
   if (link.utmContent !== draft.id || new Set(assets.map((asset) => asset.slot)).size !== assets.length
@@ -262,33 +176,34 @@ export async function saveDraft(pack: Pack): Promise<Pack> {
     || assets.some((asset) => asset.packId !== draft.id || asset.channel !== link.channel)) {
     throw new OpsError(400, "图文包关联信息无效");
   }
-  await Promise.all(assets.map(async (asset) => {
+  for (const asset of assets) {
     if (asset.slot === "social_copy") {
       if (!asset.copyTitle || !asset.copyBody || asset.mediaUrl) throw new OpsError(400, "配文内容无效");
-      return;
+    } else if (!asset.mediaUrl) {
+      throw new OpsError(400, "缺少图文包图片");
     }
-    await objects.get(mediaObjectId(asset.mediaUrl));
-  }));
+  }
+  return draft;
+}
+
+export async function saveDraft(pack: Pack): Promise<Pack> {
+  const draft = parseDraft(pack);
+  const { assets, link } = draft;
   return inTransaction(async (client) => {
-    await client.query(`
-      INSERT INTO growth.work_licenses (work_slug, work_title) VALUES ($1, $2)
-      ON CONFLICT (work_slug) DO NOTHING
-    `, [draft.workSlug, draft.workTitle]);
     const inserted = await client.query(`
-      INSERT INTO growth.packs (id, title, work_slug, chapter_slug, episode, character_slug, character_name,
-        selected_provider, selected_model, pi_session_id, hook_prompt)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      INSERT INTO growth.packs (id, title, work_slug, work_title, chapter_slug, episode, character_slug,
+        character_name, selected_provider, selected_model, pi_session_id, hook_prompt, visual_style)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
       ON CONFLICT (id) DO NOTHING
-    `, [draft.id, draft.title, draft.workSlug, draft.chapterSlug, draft.episode, draft.characterSlug,
-      draft.characterName, draft.selectedProvider, draft.selectedModel, draft.piSessionId, draft.hookPrompt]);
+    `, [draft.id, draft.title, draft.workSlug, draft.workTitle, draft.chapterSlug, draft.episode,
+      draft.characterSlug, draft.characterName, draft.selectedProvider, draft.selectedModel,
+      draft.piSessionId, draft.hookPrompt, draft.visualStyle]);
     if (inserted.rowCount !== 1) throw new OpsError(409, "图文包标识已使用");
     for (const asset of assets) {
-      const isImage = asset.slot !== "social_copy";
-      const mediaUrl = isImage ? `/api/media/${mediaObjectId(asset.mediaUrl)}` : null;
       await client.query(`
-        INSERT INTO growth.assets (id, pack_id, slot, channel, media_url, copy_title, copy_body, prompt_used, scan_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN gen_random_uuid() END)
-      `, [asset.id, draft.id, asset.slot, asset.channel, mediaUrl, asset.copyTitle, asset.copyBody, asset.promptUsed, isImage]);
+        INSERT INTO growth.assets (id, pack_id, slot, channel, media_url, copy_title, copy_body, prompt_used)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `, [asset.id, draft.id, asset.slot, asset.channel, asset.mediaUrl, asset.copyTitle, asset.copyBody, asset.promptUsed]);
     }
     await client.query(`
       INSERT INTO growth.pack_links (pack_id, channel, utm_campaign, utm_content, target_url)
@@ -297,5 +212,46 @@ export async function saveDraft(pack: Pack): Promise<Pack> {
     const [saved] = await listPacks({ packIds: [draft.id] }, client);
     if (!saved) throw new OpsError(500, "图文包保存失败");
     return saved;
+  });
+}
+
+export async function updatePacks(input: PackChange[]): Promise<Pack[]> {
+  const { changes } = parseOps(packChangesRequest, { changes: input });
+  const ids = changes.map((change) => change.packId);
+  return inTransaction(async (client) => {
+    const locked = await client.query<Pick<PackRow, "id" | "status" | "version">>(`
+      SELECT id, status, version FROM growth.packs
+      WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE
+    `, [ids]);
+    if (locked.rows.length !== changes.length) throw new OpsError(404, "指定图文包不存在");
+    const byId = new Map(changes.map((change) => [change.packId, change]));
+    for (const pack of locked.rows) {
+      const change = byId.get(pack.id)!;
+      if (pack.version !== change.version) throw new OpsError(409, "记录已变更，请刷新后重试");
+      if (!canUpdatePackStatus(pack.status, change.status)) {
+        throw new OpsError(409, "图文包当前状态不支持此操作");
+      }
+    }
+    await client.query(`
+      UPDATE growth.packs AS p SET status = change.status, version = p.version + 1,
+        updated_at = clock_timestamp(),
+        published_at = CASE WHEN change.status = 'PUBLISHED' THEN clock_timestamp() ELSE p.published_at END
+      FROM unnest($1::uuid[], $2::text[]) AS change(id, status)
+      WHERE p.id = change.id
+    `, [ids, changes.map((change) => change.status)]);
+    const published = changes.filter((change) => change.status === "PUBLISHED");
+    if (published.length) {
+      const publishedIds = published.map((change) => change.packId);
+      // Metrics updates lock link rows in the same order.
+      await client.query(`
+        SELECT pack_id FROM growth.pack_links WHERE pack_id = ANY($1::uuid[]) ORDER BY pack_id FOR UPDATE
+      `, [publishedIds]);
+      await client.query(`
+        UPDATE growth.pack_links AS l SET external_post_url = change.url, updated_at = clock_timestamp()
+        FROM unnest($1::uuid[], $2::text[]) AS change(id, url)
+        WHERE l.pack_id = change.id
+      `, [publishedIds, published.map((change) => change.externalPostUrl)]);
+    }
+    return listPacks({ packIds: ids }, client);
   });
 }

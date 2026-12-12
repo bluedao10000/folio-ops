@@ -5,9 +5,10 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { EpisodeRef, Hooks, ToolInputs, ToolName } from "../../contracts/ops-types";
-import { demoLedger, externalPostUrl, type Action } from "./actions";
+import { demoLedger, externalPostUrl, requestsPublication, type Action } from "./actions";
 import type { CampaignTurn } from "./campaign";
 import { demoEpisodes } from "./fixtures";
+import { uuid } from "./validation";
 
 type Stream = ModelRuntime["streamSimple"];
 
@@ -27,20 +28,27 @@ function demoEpisode(episode: EpisodeRef | undefined, instruction: string, sourc
 // The offline model simulates intent selection. The real model receives a fixed studio tool set.
 function demoAction({ action, instruction, request, source }: CampaignTurn["options"]): Action {
   if (action !== "chat") return action;
-  if (/标记.{0,10}已发布|登记.{0,10}已发布/u.test(instruction)) return "publish";
+  if (requestsPublication(instruction)) return "publish";
   if (request.mode === "studio") {
     const command = instruction.replace(/^(?:请|能不能|可以)?(?:帮我)?\s*/u, "");
     if (source && /^(?:改图|修图|调色|改.{0,8}(?:封面|海报|图\s*[一1])|图\s*[一1].{0,10}(?:改|换|调|加|删)|(?:把|将).{0,12}(?:画面|海报|封面|标题).{0,10}(?:调|改|加大))/u.test(command)) return "edit";
     if (/^(?:请)?(?:做|画|生成|制作|出).{0,28}(?:海报|封面|双图|投递包|宣传包|图文包)/u.test(command)) return "pack";
   }
   if (/复盘|漏斗|转化率/u.test(instruction)) return "insights";
-  if (/台账|查.{0,8}授权|资产列表|批量|授权.{0,8}(?:改|设|更新)|将.{0,24}(?:授权|法务).{0,8}(?:改|设|更新)/u.test(instruction)) return "records";
+  if (/台账|资产列表|图库|画廊|图文包列表|批量|(?:归档|定稿)(?:此包|这套|这些)|(?:改为|标为|设为).{0,6}(?:归档|定稿)/u.test(instruction)) return "records";
   return "chat";
 }
 
-function reply(turn: CampaignTurn, step: number): string | ToolCall {
+async function reply(turn: CampaignTurn, step: number): Promise<string | ToolCall> {
   const { instruction, request, source, knownWorks } = turn.options;
   const ledger = () => demoLedger(instruction, knownWorks, source);
+  async function references(workSlug: string, original?: string) {
+    if (!/参考/u.test(instruction)) return;
+    const explicit = instruction.split(/[\s,，、]+/u).filter(part => uuid.safeParse(part).success);
+    if (explicit.length) return explicit;
+    const choices = await turn.referenceChoices(workSlug);
+    return choices.filter(choice => choice.assetId !== original).slice(0, 2).map(choice => choice.assetId);
+  }
   switch (demoAction(turn.options)) {
     case "pack": {
       const episode = demoEpisode(request.regenerate ? source : request.episode, instruction, source);
@@ -51,11 +59,12 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
       const variation = !request.regenerate ? "" : prior?.includes("青蓝逆光") ? "金紫撞色，" : "青蓝逆光，";
       const title = cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
       const body = cowboy
-        ? "卡特琳娜和阿西莫夫一起进了酒吧。他盯着买家，她先去找出口。等到散场，两个人还会一起走吗？到 Folio 时光，找卡特琳娜当面聊两轮。"
-        : "猫猫被催着盛装赴西都夜宴，陆孙刚替她换过鱼脍，转眼又问起发簪。外使在这时提起北方的虫灾，席间谁先放下了筷子？到 Folio 时光，找散席后的猫猫当面聊两轮。";
+        ? "卡特琳娜和阿西莫夫一起进了酒吧。他盯着买家，她先去找出口。等到散场，两个人还会一起走吗？"
+        : "西都夜宴，陆孙刚替猫猫换过鱼脍，转眼又问起发簪。外使在这时提起北方的虫灾，席间谁先放下了筷子？";
       if (step === 0) return toolCall("folio_get_episode_hooks", { workSlug, chapterSlug });
       if (step === 1) return toolCall("generate_creative_meme", {
         aspectRatio: "3:4",
+        referenceImages: await references(workSlug),
         prompt: variation + (cowboy
           ? '3:4 夜色西部酒馆，倾斜橙红窗框对照深紫窄门，卡特琳娜回头辨认出口，手写粗体大字“两个人进门，一双眼睛找退路”。'
           : '3:4 斜切漫画分镜，猫猫一脸嫌弃地扶住发簪，陆孙含笑端起鱼脍，漆器朱红与烛光冷暖对撞，手写粗体大字“这顿饭不对劲”。'),
@@ -67,9 +76,12 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
     }
     case "edit": {
       const image = source?.assets.find(asset => asset.slot === "slide_1_meme");
-      if (!image) return "请先选择要修订的图文包。";
+      if (!source || !image) return "请先选择要修订的图文包。";
       return step === 0
-        ? toolCall("edit_creative_meme", { assetId: image.id, editInstruction: instruction || "加强封面光影" })
+        ? toolCall("edit_creative_meme", {
+          assetId: image.id, editInstruction: instruction || "加强封面光影",
+          referenceImages: await references(source.workSlug, image.id),
+        })
         : "演示封面已修订，更新稿在右侧。";
     }
     case "polish": {
@@ -81,8 +93,8 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
       }
       if (selected === copy?.copyBody) {
         return cowboy
-          ? "阿西莫夫进门就去找买家，卡特琳娜先看了看出口。这笔生意结束后，他们还能一起走吗？上 Folio 时光，找她聊两句。"
-          : "陆孙换过鱼脍，又问起猫猫头上的发簪。北方虫灾的话刚落，谁先放下了筷子？上 Folio 时光，找散席后的猫猫聊两句。";
+          ? "阿西莫夫进门就找买家，卡特琳娜先扫了一眼出口。这笔生意结束后，他们还能一起走吗？"
+          : "陆孙换过鱼脍，又问起猫猫头上的发簪。北方虫灾的话刚落，谁先放下了筷子？";
       }
       const ending = selected.trim().match(/[。？！，；、.!?]$/u)?.[0] ?? "";
       return cowboy ? `他盯着买家，她已经在盘算怎么退出酒吧${ending}`
@@ -91,19 +103,19 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
     case "publish": {
       const url = externalPostUrl(instruction);
       if (!source || !url) return "请先选择图文包并提供已发布帖子的完整链接。";
-      return step === 0 ? toolCall("manage_packs_and_licenses", {
+      return step === 0 ? toolCall("manage_packs", {
         action: "preview", filters: { packIds: [source.id] },
-        patch: { kind: "pack", status: "PUBLISHED", externalPostUrl: url },
+        status: "PUBLISHED", externalPostUrl: url,
       }) : "发布登记预览已生成，请核对变更。";
     }
     case "records": {
-      const { filters, patch } = ledger();
-      return step === 0 ? toolCall("manage_packs_and_licenses", {
-        action: patch ? "preview" : "query", filters, ...(patch && { patch }),
-      }) : patch ? "已生成变更预览，请核对后确认。" : "台账已显示当前筛选结果。";
+      const { filters, status } = ledger();
+      return step === 0 ? toolCall("manage_packs", {
+        action: status ? "preview" : "query", filters, ...(status && { status }),
+      }) : status ? "已生成变更预览，请核对后确认。" : "图库已显示当前筛选结果。";
     }
     case "insights":
-      return step === 0 ? toolCall("manage_packs_and_licenses", { action: "insights", filters: ledger().filters })
+      return step === 0 ? toolCall("manage_packs", { action: "insights", filters: ledger().filters })
         : "漏斗使用当前筛选的同步记录，可点开对应图文快照。";
     case "chat": {
       const episode = demoEpisode(request.episode, instruction, source);
@@ -132,7 +144,7 @@ export function fixtureStream(turn: CampaignTurn): Stream {
       const last = context.messages.at(-1);
       const result = last?.role === "toolResult" && last.isError
         ? "这一步未完成，请查看工具结果。"
-        : reply(turn, step++);
+        : await reply(turn, step++);
       if (typeof result === "string") {
         const text: TextContent = { type: "text", text: "" };
         message.content.push(text);

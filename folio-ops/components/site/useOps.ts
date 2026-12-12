@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Artifact, Brief, Channel, ChatRequest, DiffPreview, Episode, Hooks, Mode, OpsEvent, Pack, Provider } from "@/src/contracts/ops-types";
-import { approvedSchema, briefSchema, diffSchema, eventSchema, promptMode } from "./ops-data";
+import type { Artifact, Brief, Channel, ChatRequest, Episode, Hooks, Mode, OpsEvent, Pack, PackChange, Provider, VisualStyle } from "@/src/contracts/ops-types";
+import { briefSchema, eventSchema, packUpdatesSchema, promptMode } from "./ops-data";
 
 async function errorMessage(response: Response, fallback: string) {
   try {
@@ -19,11 +19,10 @@ function mergePacks(packs: Pack[], updates: Pack[]) {
   for (const pack of updates) {
     const current = byId.get(pack.id);
     if (current && current.version > pack.version) continue;
-    if (current && current.license.version > pack.license.version) {
-      byId.set(pack.id, { ...pack, license: current.license });
-    } else {
-      byId.set(pack.id, pack);
-    }
+    if (current?.link.syncedAt && Date.parse(current.link.syncedAt) > (pack.link.syncedAt ? Date.parse(pack.link.syncedAt) : 0)) {
+      const { clicks, guestTurn1Users, guestTurn2Users, registeredUsers, syncedAt } = current.link;
+      byId.set(pack.id, { ...pack, link: { ...pack.link, clicks, guestTurn1Users, guestTurn2Users, registeredUsers, syncedAt } });
+    } else byId.set(pack.id, pack);
   }
   return [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
@@ -69,10 +68,8 @@ export function useBrief() {
     const onVisible = () => {
       if (document.visibilityState === "visible" && !pending.current) void refresh();
     };
-    const timer = window.setInterval(onVisible, 8_000);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       const request = pending.current;
       pending.current = null;
@@ -85,8 +82,6 @@ export function useBrief() {
 
 type ToolEvent = Extract<OpsEvent, { type: "tool" }>;
 type SessionEvent = Extract<OpsEvent, { type: "session" }>;
-type ReviewMode = "studio" | "assets";
-interface PreviewState { value: DiffPreview; error?: string }
 export interface Turn {
   id: number;
   prompt: string;
@@ -97,6 +92,7 @@ export interface Turn {
   tools: ToolEvent[];
   hooks?: Hooks;
   result?: { packId: string; title: string };
+  actions?: PackChange[][];
   ended?: "done" | "stopped" | "error";
   error?: string;
 }
@@ -110,7 +106,7 @@ interface Thread {
   channel: Channel;
   records?: Extract<Artifact, { kind: "records" }>;
   insights?: ResultSet;
-  previews: Partial<Record<ReviewMode, PreviewState>>;
+  visualStyle: VisualStyle;
 }
 interface Run { key: string; id: number; controller: AbortController }
 export interface SendOptions {
@@ -120,9 +116,10 @@ export interface SendOptions {
   selection?: string;
   provider?: Provider;
   regenerate?: boolean;
+  visualStyle?: VisualStyle;
 }
 
-const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", previews: {} });
+const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", visualStyle: "diagonal_split" });
 
 async function readChat(response: Response, emit: (event: OpsEvent) => void) {
   if (!response.ok) throw new Error(await errorMessage(response, "连接 Pi 失败"));
@@ -174,8 +171,6 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
   const [mode, setMode] = useState<Mode>("morning");
   const [running, setRunning] = useState(false);
   const [working, setWorking] = useState(false);
-  const [actionIssue, setActionIssue] = useState("");
-  const [notice, setNotice] = useState("");
   const keyRef = useRef(key);
   const run = useRef<Run | null>(null);
   const action = useRef<AbortController | null>(null);
@@ -201,17 +196,11 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
 
   const navigate = useCallback((next: Mode) => {
     setMode(next);
-    setActionIssue("");
-    setNotice("");
   }, []);
 
   const switchThread = useCallback((next: string) => {
     if (next === keyRef.current) return;
     stop();
-    const pending = action.current;
-    action.current = null;
-    pending?.abort();
-    setWorking(false);
     keyRef.current = next;
     setKey(next);
   }, [stop]);
@@ -225,7 +214,7 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
 
   const openPack = useCallback((pack: Pack) => {
     const next = Object.keys(threads).find((id) => threads[id].sessionId === pack.piSessionId) ?? `pack-${pack.piSessionId}`;
-    change(next, (value) => ({ ...value, packId: pack.id, sessionId: pack.piSessionId, channel: pack.link.channel, episode: undefined }));
+    change(next, (value) => ({ ...value, packId: pack.id, sessionId: pack.piSessionId, channel: pack.link.channel, episode: undefined, visualStyle: pack.visualStyle }));
     switchThread(next);
     navigate("studio");
   }, [change, navigate, switchThread, threads]);
@@ -243,28 +232,32 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
     change(keyRef.current, (value) => ({ ...value, channel }));
   }, [change]);
 
+  const chooseVisualStyle = useCallback((visualStyle: VisualStyle) => {
+    change(keyRef.current, (value) => ({ ...value, visualStyle }));
+  }, [change]);
+
   async function send(input: string, options: SendOptions = {}) {
     const message = input.trim();
     if (!message || run.current || action.current) return false;
     const targetMode = promptMode(message, mode);
     const request = { key: keyRef.current, id: ++sequence.current, controller: new AbortController() };
     const channel = options.channel ?? thread.channel;
-    const explicitEpisode = options.regenerate ? undefined : options.episode ?? thread.episode;
+    const explicitEpisode = options.regenerate || options.pack ? undefined : options.episode ?? thread.episode;
     const packId = options.pack?.id ?? (targetMode === "studio" && !explicitEpisode ? thread.packId : undefined);
     const turnProvider = options.provider ?? provider;
     const body: ChatRequest = {
-      message, mode: targetMode, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId : thread.sessionId,
+      message, mode: targetMode, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId ?? thread.sessionId : thread.sessionId,
       episode: targetMode === "studio" ? explicitEpisode : undefined,
       packId, channel, selection: options.selection, regenerate: options.regenerate,
+      visualStyle: targetMode === "studio" ? options.visualStyle ?? thread.visualStyle : undefined,
     };
     run.current = request;
     change(request.key, (value) => ({
       ...value,
-      episode: options.episode ?? value.episode,
+      episode: targetMode === "studio" ? options.episode ?? value.episode : value.episode,
       packId: targetMode === "studio" && options.episode ? undefined : value.packId,
       channel,
       turns: [...value.turns, { id: request.id, prompt: message, provider: turnProvider, mode: targetMode, selection: options.selection, text: "", tools: [] }],
-      previews: targetMode === "studio" || targetMode === "assets" ? { ...value.previews, [targetMode]: undefined } : value.previews,
     }));
     navigate(targetMode);
     setRunning(true);
@@ -302,14 +295,14 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
             upsert([artifact.pack]);
             change(request.key, (value) => ({ ...value, packId: artifact.pack.id, episode: undefined, channel: artifact.pack.link.channel }));
             updateTurn(request, (turn) => ({ ...turn, result: { packId: artifact.pack.id, title: artifact.pack.title } }));
-          } else if (artifact.kind === "diff_preview" && artifact.sessionId === currentSession) {
-            const scope = targetMode === "studio" && artifact.patch.kind !== "license" ? "studio" : "assets";
-            if (!creative) resultMode = scope;
-            change(request.key, (value) => ({ ...value, previews: { ...value.previews, [scope]: { value: artifact } } }));
+          } else if (artifact.kind === "pack_action") {
+            updateTurn(request, (turn) => ({ ...turn, actions: [...(turn.actions ?? []), artifact.changes] }));
           } else if (artifact.kind === "records") {
-            if (!creative) resultMode = "assets";
+            upsert(artifact.packs);
+            if (!creative) resultMode = "gallery";
             change(request.key, (value) => ({ ...value, records: artifact }));
           } else if (artifact.kind === "insights") {
+            upsert(artifact.packs);
             if (!creative) resultMode = "insights";
             change(request.key, (value) => ({ ...value, insights: artifact }));
           } else if (artifact.kind === "hooks") {
@@ -352,10 +345,6 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
     return true;
   }
 
-  function setVisiblePack(pack: Pack) {
-    change(keyRef.current, (value) => ({ ...value, packId: pack.id, episode: undefined, channel: pack.link.channel }));
-  }
-
   function clearRecords() {
     change(keyRef.current, (value) => ({ ...value, records: undefined }));
   }
@@ -364,67 +353,27 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
     change(keyRef.current, (value) => ({ ...value, insights: undefined }));
   }
 
-  function dismissPreview(scope: ReviewMode) {
-    change(keyRef.current, (value) => ({ ...value, previews: { ...value.previews, [scope]: undefined } }));
-  }
-
-  async function previewPack(pack: Pack) {
-    if (action.current || run.current) return;
+  async function saveChanges(changes: PackChange[]) {
+    if (!changes.length || action.current || run.current) return false;
     const request = new AbortController();
-    const threadKey = keyRef.current;
-    const sessionId = thread.sessionId ?? pack.piSessionId;
     action.current = request;
     setWorking(true);
-    setActionIssue("");
     try {
-      const response = await fetch("/api/preview", {
+      const response = await fetch("/api/packs", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
-        body: JSON.stringify({ sessionId, filters: { packIds: [pack.id] }, patch: { kind: "pack", status: "APPROVED" } }),
+        body: JSON.stringify({ changes }),
       });
-      if (!response.ok) throw new Error(await errorMessage(response, "无法生成定稿预览"));
-      const value = diffSchema.parse(await response.json());
-      if (action.current !== request || keyRef.current !== threadKey || value.sessionId !== sessionId) return;
-      change(threadKey, (old) => ({ ...old, previews: { ...old.previews, studio: { value } } }));
+      if (!response.ok) throw new Error(await errorMessage(response, "无法保存图文包"));
+      const result = packUpdatesSchema.parse(await response.json());
+      upsert(result.packs);
+      return true;
     } catch (error) {
-      if (action.current === request) setActionIssue(error instanceof Error && error.name !== "ZodError" ? error.message : "无法读取定稿预览");
+      throw new Error(error instanceof Error && error.name !== "ZodError" ? error.message : "无法保存图文包");
     } finally {
       if (action.current === request) {
         action.current = null;
         setWorking(false);
-      }
-    }
-  }
-
-  async function approve(scope: ReviewMode, value: DiffPreview) {
-    if (action.current || run.current || thread.previews[scope]?.value.id !== value.id) return;
-    const request = new AbortController();
-    const threadKey = keyRef.current;
-    action.current = request;
-    setWorking(true);
-    try {
-      const response = await fetch("/api/approve", {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
-        body: JSON.stringify({ previewId: value.id, sessionId: value.sessionId }),
-      });
-      if (!response.ok) throw new Error(await errorMessage(response, "无法确认变更"));
-      const result = approvedSchema.parse(await response.json());
-      if (action.current !== request || keyRef.current !== threadKey) return;
-      if (result.packs.length) upsert(result.packs);
-      change(threadKey, (old) => ({
-        ...old, previews: { ...old.previews, [scope]: undefined },
-        records: value.patch.kind === "license" && value.rows.some(row => row.version === 0) ? undefined : old.records,
-      }));
-      setNotice(value.patch.kind === "pack" && value.patch.status === "APPROVED" ? "图文包已定稿" : "变更已保存");
-      void refresh();
-    } catch (error) {
-      if (action.current !== request) return;
-      const message = error instanceof Error && error.name !== "ZodError" ? error.message : "无法确认变更";
-      change(threadKey, (old) => ({ ...old, previews: { ...old.previews, [scope]: { value, error: message } } }));
-      void refresh();
-    } finally {
-      if (action.current === request) {
-        action.current = null;
-        setWorking(false);
+        void refresh();
       }
     }
   }
@@ -439,7 +388,7 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
   }, []);
 
   return {
-    thread, key, mode, running, working, actionIssue, notice, send, stop, navigate, newThread, openPack, setVisiblePack,
-    chooseEpisode, clearEpisode, chooseChannel, clearRecords, clearInsights, dismissPreview, previewPack, approve,
+    thread, key, mode, running, working, send, stop, navigate, newThread, openPack,
+    chooseEpisode, clearEpisode, chooseChannel, chooseVisualStyle, clearRecords, clearInsights, saveChanges,
   };
 }

@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type {
-  Artifact, Asset, Channel, ChatRequest, Emit, Episode, Hooks, Pack, PackLink, ToolInputs, ToolOutputs,
+import {
+  styleLabels, type Artifact, type Asset, type Channel, type ChatRequest, type Emit, type Episode, type Hooks,
+  type Pack, type PackLink, type ToolInputs, type VisualStyle,
 } from "../../contracts/ops-types";
 import { objects, store } from "../db";
-import { OpsError as DatabaseError } from "../db/validation";
+import { canUpdatePackStatus, OpsError as DatabaseError } from "../db/validation";
 import { externalPostUrl, selectedCopy, type Action } from "./actions";
-import { configuredUrl, imageModel, OpsError, waitWithSignal } from "./config";
+import { configuredUrl, OpsError } from "./config";
 import { getHooks, roleplayReply } from "./knowledge";
 import { creativePicture, renderChat } from "./media";
-import { uuid } from "./validation";
+import { copyBody, copyTitle, coverReferenceLimit, uuid } from "./validation";
 
 interface TurnOptions {
   request: ChatRequest;
@@ -19,6 +20,7 @@ interface TurnOptions {
   knownWorks: Pick<Episode, "workSlug" | "workTitle">[];
   sessionId: string;
   model: string;
+  imageModel: string;
   emit: Emit;
   signal: AbortSignal;
 }
@@ -42,6 +44,25 @@ function mediaObjectId(mediaUrl: string | undefined) {
   return id;
 }
 
+const composition: Record<VisualStyle, string> = {
+  diagonal_split: "用锐利斜线切开两个镜头。大格用全景交代人群、空间和环境氛围，小格贴近暗处的眼神、指尖或反常道具。让透视沿接缝延伸。",
+  micro_expression: "让表情替角色说出心里话。极近景抓住眼神避让、嘴角强忍的笑或按住杯沿的指尖，半张脸吃到侧光，虚焦处留给标题。",
+  contrast_comic: "上下两格形成动作反差，保留同一道具或视线接续，分别使用暖硬光和冷柔光。",
+  clue_board: "中心放一件关键道具，周围用边缘虚焦的人脸、纸张与细红线串联线索，留白处只放标题。",
+};
+
+function posterPrompt(description: string, style: VisualStyle) {
+  const headline = description.match(/“([^”\r\n]+)”|"([^"\r\n]+)"/u)?.slice(1).find(Boolean)?.trim();
+  if (!headline || Array.from(headline).length > 18) {
+    throw new OpsError("封面提示词须用双引号标出不超过 18 字的入图标题");
+  }
+  return [
+    description,
+    `按编辑选定的 3:4 构图「${styleLabels[style]}」执行。${composition[style]}`,
+    `用电影级的冷暖主光碰撞刻画鲜活表情，保住暗部的皮肤、织物和磨损材质细节。标题只写“${headline}”，用粗犷手写漫画字，重点词下划一道朱红色 #E5484D 手绘线，避开眼睛和动作。`,
+  ].join("\n");
+}
+
 function recommendation(packs: Pack[]) {
   const reports = packs.filter(pack => pack.link.syncedAt && pack.link.clicks > 0);
   if (!reports.length) return "当前筛选中暂无已同步的漏斗样本。";
@@ -49,7 +70,7 @@ function recommendation(packs: Pack[]) {
   if (!eligible.length) return "当前漏斗样本较少，先累积点击，再比较开聊率。";
   const [best] = eligible.toSorted((a, b) =>
     (b.link.guestTurn1Users / b.link.clicks) - (a.link.guestTurn1Users / a.link.clicks));
-  return `「${best.title}」目前有 ${best.link.clicks} 次点击、${best.link.guestTurn1Users} 人开聊。可沿用这个人物冲突，换一个开场问题再比较。`;
+  return `「${best.title}」采用${styleLabels[best.visualStyle]}，目前有 ${best.link.clicks} 次点击、${best.link.guestTurn1Users} 人开聊。下一期可沿用这个开场冲突，对比另一种构图的开聊率。`;
 }
 
 function usableError(error: unknown, fallback: string) {
@@ -57,25 +78,36 @@ function usableError(error: unknown, fallback: string) {
     ? error.message : fallback;
 }
 
+type CoverReference = {
+  assetId: string;
+  objectId: string;
+  title: string;
+  visualStyle: VisualStyle;
+};
+
+const referenceCatalogLimit = 6;
+
 export class CampaignTurn {
   readonly packId = randomUUID();
   readonly channel: Channel;
+  readonly visualStyle: VisualStyle;
   private hooks?: Hooks;
   private creative?: { asset: Asset; bytes: Uint8Array };
   private creativeAttempted = false;
   private mediaCalls = 0;
   private renderCalls = 0;
-  private checks?: Promise<OpsError | undefined>;
   private ready?: Pack;
   private lastFailure?: string;
   private previews = 0;
   private recordsShown = false;
   private insightsShown = false;
+  private readonly referencesByWork = new Map<string, Promise<CoverReference[]>>();
 
   constructor(readonly options: TurnOptions) {
     const { action, request, source } = options;
     this.channel = source && (request.regenerate || ["edit", "polish"].includes(action))
       ? source.link.channel : request.channel ?? "xiaohongshu";
+    this.visualStyle = request.visualStyle ?? source?.visualStyle ?? "diagonal_split";
   }
 
   private artifact(artifact: Artifact) {
@@ -89,6 +121,50 @@ export class CampaignTurn {
 
   private signal(toolSignal?: AbortSignal) {
     return toolSignal ? AbortSignal.any([this.options.signal, toolSignal]) : this.options.signal;
+  }
+
+  private async loadCoverReferences(workSlug: string) {
+    const source = this.options.source;
+    const recent = await store.list({ workSlug });
+    const selected = new Map<string, CoverReference>();
+    for (const pack of source?.workSlug === workSlug ? [source, ...recent] : recent) {
+      const cover = pack.assets.find(asset => asset.slot === "slide_1_meme");
+      if (!cover?.mediaUrl) continue;
+      const objectId = mediaObjectId(cover.mediaUrl);
+      if (!selected.has(objectId)) {
+        selected.set(objectId, { assetId: cover.id, objectId, title: pack.title, visualStyle: pack.visualStyle });
+      }
+      if (selected.size === referenceCatalogLimit) break;
+    }
+    return [...selected.values()];
+  }
+
+  private coverReferences(workSlug: string) {
+    const cached = this.referencesByWork.get(workSlug);
+    if (cached) return cached;
+    const references = this.loadCoverReferences(workSlug);
+    this.referencesByWork.set(workSlug, references);
+    return references;
+  }
+
+  async referenceChoices(workSlug: string) {
+    if (this.options.request.regenerate) return [];
+    const references = await this.coverReferences(workSlug);
+    return references.map(({ objectId: _objectId, ...choice }) => choice);
+  }
+
+  private async referenceBytes(workSlug: string, ids: string[], signal: AbortSignal, original?: Asset) {
+    if (this.options.request.regenerate && ids.length) throw new OpsError("重新生成需要重新创作封面，请移除参考图");
+    const objectIds = new Set(original ? [mediaObjectId(original.mediaUrl)] : []);
+    const allowed = ids.length ? await this.coverReferences(workSlug) : [];
+    for (const id of ids) {
+      const match = allowed.find(choice => choice.assetId === id);
+      if (!match) throw new OpsError("参考图须从本轮可选封面中选择");
+      objectIds.add(match.objectId);
+    }
+    if (objectIds.size > coverReferenceLimit) throw new OpsError("本轮最多使用 4 张参考图");
+    signal.throwIfAborted();
+    return Promise.all([...objectIds].map(objectId => objects.get(objectId)));
   }
 
   async getHooks(input: ToolInputs["folio_get_episode_hooks"], toolSignal?: AbortSignal) {
@@ -114,35 +190,31 @@ export class CampaignTurn {
   async generate(input: ToolInputs["generate_creative_meme"], toolSignal?: AbortSignal): Promise<Asset> {
     this.creativeAttempted = true;
     if (!this.hooks) throw new OpsError("制作双图包前请先读取选定剧集");
-    if (this.options.request.regenerate && input.referenceImages?.length) throw new OpsError("重新生成需要重新创作封面，请移除参考图");
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成封面");
+    const prompt = posterPrompt(input.prompt, this.visualStyle);
     const signal = this.signal(toolSignal);
-    const allowed = this.options.source?.assets.filter(asset => asset.slot === "slide_1_meme") ?? [];
-    const images = await Promise.all((input.referenceImages ?? []).map(id => {
-      const match = allowed.find(asset => asset.id === id);
-      if (!match) throw new OpsError("参考图必须来自当前载入图文包的封面");
-      return objects.get(mediaObjectId(match.mediaUrl));
-    }));
+    const images = await this.referenceBytes(this.hooks.workSlug, input.referenceImages ?? [], signal);
     const bytes = await creativePicture({
-      ...input, provider: this.options.request.provider, images, workSlug: this.hooks.workSlug, signal,
+      provider: this.options.request.provider, model: this.options.imageModel, prompt, images, workSlug: this.hooks.workSlug,
+      visualStyle: this.visualStyle, signal,
     });
     const asset: Asset = {
-      id: randomUUID(), packId: this.packId, slot: "slide_1_meme", channel: this.channel, promptUsed: input.prompt,
+      id: randomUUID(), packId: this.packId, slot: "slide_1_meme", channel: this.channel, promptUsed: prompt,
     };
     this.creative = { bytes, asset };
     return asset;
   }
 
   private draft(episode: Pick<Pack, "workSlug" | "chapterSlug" | "workTitle" | "episode" | "characterSlug" | "characterName">,
-    title: string, hookPrompt: string, hasNewImage: boolean, assets: Asset[], channel = this.channel): Pack {
-    const { request, sessionId, model } = this.options;
+    title: string, hookPrompt: string, hasNewImage: boolean, assets: Asset[],
+    channel = this.channel, visualStyle = this.visualStyle): Pack {
+    const { request, sessionId, model, imageModel } = this.options;
     const newPack = { id: this.packId, ...episode, hookPrompt };
     return {
       ...newPack, title, assets, status: "DRAFT", version: 1, createdAt: new Date().toISOString(),
       selectedProvider: request.provider,
-      selectedModel: hasNewImage ? `${model} + ${imageModel(request.provider)}` : model,
-      piSessionId: sessionId, link: makeLink(newPack, channel),
-      license: { workSlug: episode.workSlug, workTitle: episode.workTitle, licenseStatus: "UNCONTACTED", version: 1 },
+      selectedModel: hasNewImage ? `${model} + ${imageModel}` : model,
+      piSessionId: sessionId, link: makeLink(newPack, channel), visualStyle,
     };
   }
 
@@ -150,31 +222,8 @@ export class CampaignTurn {
     signal.throwIfAborted();
     const saved = await store.saveDraft(draft);
     this.ready = saved;
-    this.checks = this.checkPack(saved);
     this.artifact({ kind: "pack", pack: saved });
     return saved;
-  }
-
-  private async checkPack(pack: Pack) {
-    const label = "扫描双图";
-    if (!this.options.signal.aborted) this.options.emit({ type: "tool", tool: "run_copyright_engine", phase: "start", label });
-    const outcomes = await Promise.allSettled(pack.assets.filter(asset => asset.slot !== "social_copy")
-      .map(asset => store.scan(asset.id)));
-    if (this.options.signal.aborted) return;
-    const failed = outcomes.some(outcome => outcome.status === "rejected");
-    this.options.emit({ type: "tool", tool: "run_copyright_engine", phase: failed ? "error" : "end",
-      label: failed ? "图片检测请求未全部受理" : label });
-    try {
-      const refreshed = await store.get(pack.id);
-      if (!refreshed) throw new OpsError("暂时无法读取图文包的检测结果");
-      this.artifact({ kind: "pack", pack: refreshed });
-      const preview = await store.preview(this.options.sessionId, { packIds: [pack.id] }, { kind: "pack", status: "APPROVED" });
-      this.artifact(preview);
-    } catch (error) {
-      if (!this.options.signal.aborted) {
-        return new OpsError(usableError(error, "图文包已保存，暂时无法预览定稿"));
-      }
-    }
   }
 
   async render(input: ToolInputs["render_slide2_chat"], toolSignal?: AbortSignal): Promise<Pack> {
@@ -211,14 +260,14 @@ export class CampaignTurn {
 
   private deriveAssets(source: Pack) {
     return source.assets.map(asset => ({
-      ...asset, id: randomUUID(), packId: this.packId, copyright: undefined,
+      ...asset, id: randomUUID(), packId: this.packId,
     }));
   }
 
   private derivePack(source: Pack, title: string, hasNewImage: boolean, assets: Asset[]) {
     const { workSlug, chapterSlug, workTitle, episode, characterSlug, characterName } = source;
     return this.draft({ workSlug, chapterSlug, workTitle, episode, characterSlug, characterName }, title,
-      source.hookPrompt, hasNewImage, assets, source.link.channel);
+      source.hookPrompt, hasNewImage, assets, source.link.channel, hasNewImage ? this.visualStyle : source.visualStyle);
   }
 
   async edit(input: ToolInputs["edit_creative_meme"], toolSignal?: AbortSignal): Promise<Asset> {
@@ -230,16 +279,23 @@ export class CampaignTurn {
     }
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成或修订封面");
     const signal = this.signal(toolSignal);
-    const images = [await objects.get(mediaObjectId(original.mediaUrl))];
+    const images = await this.referenceBytes(source.workSlug, input.referenceImages ?? [], signal, original);
+    const prompt = [
+      input.editInstruction,
+      ...(images.length > 1 ? ["编辑第一张原图。后续图片按编辑要求提供材质、用色或角色外观参考。"] : []),
+      `按编辑选定的构图「${styleLabels[this.visualStyle]}」执行。${composition[this.visualStyle]}`,
+      "延续角色特征和场景。用电影级冷暖光保留微表情和材质暗纹。标题至多 18 字，用粗犷手写漫画字，重点词下划朱红色 #E5484D 手绘线。",
+    ].join("\n");
     const bytes = await creativePicture({
-      provider: this.options.request.provider, prompt: input.editInstruction, images, workSlug: source.workSlug, signal,
+      provider: this.options.request.provider, model: this.options.imageModel, prompt, images, workSlug: source.workSlug,
+      visualStyle: this.visualStyle, sourceStyle: source.visualStyle, signal,
     });
     const assets = this.deriveAssets(source);
     const revised = assets.find(asset => asset.slot === "slide_1_meme")!;
     const draft = this.derivePack(source, source.title, true, assets);
     signal.throwIfAborted();
     revised.mediaUrl = await objects.put(revised.id, bytes);
-    revised.promptUsed = input.editInstruction;
+    revised.promptUsed = prompt;
     await this.save(draft, signal);
     return revised;
   }
@@ -249,70 +305,57 @@ export class CampaignTurn {
     if (!source || !request.selection) throw new OpsError("请先选中要润色的文案");
     const { field, text, start } = selectedCopy(source, request.selection);
     const clean = replacement.trim();
-    if (!clean || clean.startsWith("```") || clean === request.selection.trim() || clean.length > 6000) {
+    if (!clean || clean.startsWith("```") || clean === request.selection.trim()) {
       throw new OpsError("润色结果没有生成可用的替换文字");
     }
     const assets = this.deriveAssets(source);
     const copy = assets.find(asset => asset.slot === "social_copy")!;
     copy[field] = text.slice(0, start) + clean + text.slice(start + request.selection.length);
-    if (copy[field].length > (field === "copyTitle" ? 150 : 6000)) throw new OpsError("润色后的文案超出长度限制");
+    const valid = field === "copyTitle" ? copyTitle.safeParse(copy.copyTitle) : copyBody.safeParse(copy.copyBody);
+    if (!valid.success) throw new OpsError(field === "copyTitle"
+      ? "润色后的标题须为一行且最多 20 字" : "润色后的正文须为两到三句且最多 90 字");
     await this.save(this.derivePack(source, field === "copyTitle" ? copy.copyTitle! : source.title, false, assets), signal);
   }
 
-  async scan(input: ToolInputs["run_copyright_engine"], toolSignal?: AbortSignal): Promise<ToolOutputs["run_copyright_engine"]> {
-    const signal = this.signal(toolSignal);
-    signal.throwIfAborted();
-    const allowed = [this.ready, this.options.source].some(pack =>
-      pack?.assets.some(asset => asset.id === input.assetId && asset.slot !== "social_copy"));
-    if (!allowed) throw new OpsError("只能检测本轮图文包内的图片");
-    return store.scan(input.assetId);
-  }
-
-  async manage(input: ToolInputs["manage_packs_and_licenses"], toolSignal?: AbortSignal): Promise<Artifact> {
-    const { action, sessionId, source, instruction } = this.options;
+  async manage(input: ToolInputs["manage_packs"], toolSignal?: AbortSignal): Promise<Artifact> {
+    const { action, source, instruction } = this.options;
     this.signal(toolSignal).throwIfAborted();
     if (input.action === "preview") {
-      if (!input.patch || !["records", "publish", "chat"].includes(action) || this.previews >= 2) {
+      if (!input.status || !["records", "publish", "chat"].includes(action) || this.previews >= 2) {
         throw new OpsError("请在台账中明确本次变更的范围和目标");
       }
-      if (input.patch.kind === "pack" && input.patch.status === "PUBLISHED") {
-        const url = externalPostUrl(instruction);
+      const status = input.status;
+      let { filters } = input;
+      let url: string | undefined;
+      if (status === "PUBLISHED") {
+        url = externalPostUrl(instruction);
         if (!["publish", "chat"].includes(action) || !source || !url) throw new OpsError("请选定图文包，输入已发布帖子的链接");
-        input = { action: "preview", filters: { packIds: [source.id] },
-          patch: { kind: "pack", status: "PUBLISHED", externalPostUrl: url } };
+        filters = { packIds: [source.id] };
       } else if (action === "publish") {
         throw new OpsError("当前操作需要生成标记已发布的预览");
-      } else if (!Object.keys(input.filters).length && !/所有|全部|\ball\b/i.test(instruction)) {
+      } else if (!Object.keys(filters).length && !/所有|全部|\ball\b/i.test(instruction)) {
         throw new OpsError("请说明要变更的作品、图文包或当前状态");
       }
-      const patch = input.patch;
-      if (!patch) throw new OpsError("无法生成变更预览");
-      const preview = await store.preview(sessionId, input.filters, patch);
+      const packs = await store.list(filters);
+      const changes = packs.filter(pack => canUpdatePackStatus(pack.status, status))
+        .map(pack => ({ packId: pack.id, version: pack.version, status, ...(url && { externalPostUrl: url }) }));
+      if (!changes.length) throw new OpsError("筛选范围内没有需要变更的图文包");
+      if (changes.length > 500) throw new OpsError("每次最多变更 500 个图文包，请缩小筛选范围");
+      const preview = { kind: "pack_action", changes } as const;
       ++this.previews;
       this.artifact(preview);
       return preview;
     }
-    let result: Artifact;
-    if (input.action === "insights") {
-      const packs = await store.list(input.filters);
-      result = { kind: "insights", packs, recommendation: recommendation(packs) };
-    } else {
-      const [packs, licenses] = await Promise.all([store.list(input.filters), store.listLicenses(input.filters)]);
-      result = { kind: "records", packs, licenses };
-    }
+    const packs = await store.list(input.filters);
+    const result: Artifact = input.action === "insights"
+      ? { kind: "insights", packs, recommendation: recommendation(packs) } : { kind: "records", packs };
     this.recordsShown ||= result.kind === "records";
     this.insightsShown ||= result.kind === "insights";
     this.artifact(result);
     return result;
   }
 
-  async settle() {
-    return this.checks && waitWithSignal(this.checks, this.options.signal);
-  }
-
-  async finish() {
-    const problem = await this.settle();
-    if (problem) throw problem;
+  finish() {
     const { action } = this.options;
     if ((this.creativeAttempted || ["pack", "edit", "polish"].includes(action)) && !this.ready) {
       throw new OpsError(this.lastFailure ?? "当前对话尚未生成图文草稿");

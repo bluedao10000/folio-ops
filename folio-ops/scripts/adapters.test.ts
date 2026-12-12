@@ -25,26 +25,31 @@ test("image generation and editing stay on the selected provider, including afte
     requests.push(request);
     if (shouldFail) return new Response(sentinel, { status: 503 });
     return Response.json(request.url.includes("googleapis.com") ? {
-      status: "completed", steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data }] }],
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data } }] } }],
     } : { data: [{ b64_json: data }] });
   });
   for (const provider of ["gemini", "openai"] as const) {
-    for (const images of [[], [png]]) {
+    for (const images of [[], [png, png]]) {
       const result = await creativePicture({ provider, prompt, images, signal });
       assert.equal((await sharp(result).metadata()).width, 192);
       assert.equal(requests.length, 1);
       const req = requests.pop()!;
       assert.equal(req.method, "POST");
       if (provider === "gemini") {
-        assert.equal(req.url, "https://generativelanguage.googleapis.com/v1beta/interactions");
+        assert.equal(req.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent");
         assert.equal(req.headers.get("x-goog-api-key"), process.env.GEMINI_API_KEY);
         assert(!req.headers.has("authorization"));
         const body = await req.json();
-        assert.equal(body.model, "gemini-nano-banana-3");
-        assert.equal(body.response_format.aspect_ratio, "3:4");
-        assert.equal(body.response_format.image_size, "2K");
-        assert.equal(body.input.at(-1).text, prompt);
-        assert.equal(body.input.filter((item: {type:string}) => item.type === "image").length, images.length);
+        assert.deepEqual(body, {
+          contents: [{ role: "user", parts: [
+            ...images.map(() => ({ inlineData: { mimeType: "image/png", data } })), { text: prompt },
+          ] }],
+          generationConfig: {
+            responseModalities: ["IMAGE"],
+            thinkingConfig: { thinkingLevel: "HIGH", includeThoughts: false },
+            imageConfig: { aspectRatio: "3:4", imageSize: "2K" },
+          },
+        });
       } else {
         assert.equal(req.headers.get("authorization"), "Bearer " + process.env.OPENAI_API_KEY);
         assert(!req.headers.has("x-goog-api-key"));
@@ -53,12 +58,14 @@ test("image generation and editing stay on the selected provider, including afte
           const form = await req.formData();
           assert.equal(form.get("model"), "gpt-image-2");
           assert.equal(form.get("prompt"), prompt);
-          assert.equal(form.getAll("image[]").length, 1);
+          assert.equal(form.get("size"), "1536x2048");
+          assert.equal(form.get("quality"), "high");
+          assert.equal(form.get("output_format"), "png");
+          assert.equal(form.getAll("image[]").length, images.length);
         } else {
           assert.equal(req.url, "https://api.openai.com/v1/images/generations");
           const body = await req.json();
-          assert.equal(body.prompt, prompt);
-          assert.equal(body.model, "gpt-image-2");
+          assert.deepEqual(body, { prompt, model: "gpt-image-2", size: "1536x2048", quality: "high", output_format: "png" });
         }
       }
     }
@@ -128,12 +135,12 @@ test("Gemini accepts JPEG and WebP for generation and editing, then returns PNG 
   let mime = "";
   let data = "";
   t.mock.method(globalThis, "fetch", async () => Response.json({
-    status: "completed",
-    steps: [{ type: "model_output", content: [
-      { type: "text", text: sentinel },
-      { type: "image", mime_type: "text/plain", data: "ignored" },
-      { type: "image", mime_type: mime, data },
-    ] }],
+    candidates: [{ content: { parts: [
+      { thought: true, inlineData: { mimeType: "image/png", data: "ignored" } },
+      { text: sentinel },
+      { inlineData: { mimeType: "text/plain", data: "ignored" } },
+      { inlineData: { mimeType: mime, data } },
+    ] } }],
   }));
   for (const format of ["jpeg", "webp"] as const) {
     mime = "image/" + format;
@@ -179,7 +186,11 @@ test("image diagnostics report provider, HTTP status and safe codes without leak
   await check("openai", Response.json({ error: { code: privateText } }, { status: 403 }), "http_error");
   await check("gemini", new Response(privateText, { status: 502 }), "http_error");
   await check("gemini", new Response(privateText), "malformed_response");
-  await check("gemini", Response.json({ status: "completed", steps: [] }), "malformed_response");
+  await check("gemini", Response.json({ candidates: [] }), "malformed_response");
   await check("openai", Response.json({ data: [{ b64_json: Buffer.from(privateText).toString("base64") }] }), "invalid_image");
+  const wrongRatio = await sharp({ create: { width: 192, height: 250, channels: 3, background: "#234" } }).png().toBuffer();
+  await check("gemini", Response.json({ candidates: [{ content: { parts: [
+    { inlineData: { mimeType: "image/png", data: wrongRatio.toString("base64") } },
+  ] } }] }), "invalid_image");
   await check("openai", undefined, "transport_error");
 });

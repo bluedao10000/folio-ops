@@ -1,7 +1,6 @@
 import type { MetricsUpdate } from "../../contracts/ops-types";
-import { readJson } from "./http";
 import { inTransaction } from "./postgres";
-import { httpUrl, metricsRequest, OpsError, parseOps } from "./validation";
+import { metricsRequest, OpsError, parseOps } from "./validation";
 
 type Snapshot = {
   clicks: number;
@@ -11,9 +10,14 @@ type Snapshot = {
   synced_at: Date | null;
 };
 
-async function applySnapshots(rows: MetricsUpdate[], ignoreStale: boolean): Promise<void> {
+export async function metrics(input: MetricsUpdate[], ignoreStale = false): Promise<void> {
+  const { rows } = parseOps(metricsRequest, { rows: input });
   await inTransaction(async (client) => {
-    const sorted = [...rows].sort((first, second) => first.utmContent.localeCompare(second.utmContent));
+    const sorted = [...rows].sort((first, second) => {
+      if (first.utmContent < second.utmContent) return -1;
+      if (first.utmContent > second.utmContent) return 1;
+      return 0;
+    });
     for (const row of sorted) {
       const { utmContent, syncedAt, clicks, guestTurn1Users, guestTurn2Users, registeredUsers } = row;
       const result = await client.query<Snapshot>(`
@@ -42,31 +46,4 @@ async function applySnapshots(rows: MetricsUpdate[], ignoreStale: boolean): Prom
       `, [utmContent, clicks, guestTurn1Users, guestTurn2Users, registeredUsers, syncedAt]);
     }
   });
-}
-
-export async function metrics(rows: MetricsUpdate[]): Promise<void> {
-  await applySnapshots(parseOps(metricsRequest, { rows }).rows, false);
-}
-
-export async function syncPlayerMetrics(): Promise<void> {
-  const address = process.env.PLAYER_METRICS_URL;
-  if (!address) return;
-  const token = process.env.PLAYER_METRICS_TOKEN;
-  if (!token) throw new OpsError(503, "指标同步服务未配置");
-  try {
-    const response = await fetch(parseOps(httpUrl, address), {
-      headers: { accept: "application/json", authorization: `Bearer ${token}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error();
-    }
-    const output = await readJson(response, 256 * 1024);
-    const parsed = parseOps(metricsRequest, output);
-    await applySnapshots(parsed.rows, true);
-  } catch {
-    throw new OpsError(503, "指标同步暂不可用");
-  }
 }

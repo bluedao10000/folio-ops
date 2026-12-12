@@ -12,16 +12,21 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1",
     "migrate": "node --import tsx scripts/migrate.ts",
-    "check": "tsc --noEmit",
+    "check": "next typegen && tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 scripts/*.test.ts tests/*.test.ts",
     "check:public": "cd .. && python3 tools/check_public_repository.py --index",
     "test:browser": "node --import tsx scripts/browser-smoke.ts",
-    "verify": "npm run check && npm run test && npm run build && npm run test:browser && npm run check:public"
+    "verify": "npm run check && npm run check:worker && npm run test && npm run build && npm run check:image && npm run test:browser && npm run check:public",
+    "check:worker": "tsc -p cloudflare/tsconfig.json --noEmit && wrangler deploy --dry-run --containers-rollout=none --outdir .local/worker",
+    "check:image": "node --import tsx scripts/check-image.mjs",
+    "precheck": "node -e \"require('node:fs').rmSync('.next/types',{recursive:true,force:true})\""
   },
   "dependencies": {
+    "@cloudflare/containers": "^0.3.7",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@sparticuz/chromium": "^158.0.1",
+    "aws4fetch": "^1.0.20",
     "clsx": "^2.1.1",
     "iconoir-react": "^7.12.2",
     "liveline": "^0.0.7",
@@ -38,6 +43,7 @@
     "zod": "^4.3.5"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260702.1",
     "@tailwindcss/postcss": "^4.1.8",
     "@types/node": "^24",
     "@types/pg": "^8",
@@ -46,6 +52,7 @@
     "embedded-postgres": "17.12.0-beta.19",
     "tailwindcss": "^4.1.8",
     "tsx": "^4.21.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "wrangler": "^4.173.1"
   }
 }

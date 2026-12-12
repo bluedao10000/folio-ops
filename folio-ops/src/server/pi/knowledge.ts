@@ -141,7 +141,6 @@ export async function weeklyEpisodes(signal: AbortSignal): Promise<WeeklyCatalog
   const response = await knowledge("weekly-updates?region=cn", signal);
   if (!Array.isArray(response?.items)) throw new OpsError("Folio 周更数据暂不可用");
 
-  // Rights can be negotiated before broadcast. Do not apply the playable-episode cap here.
   const items = records(response.items);
   const titles = new Map<string, string>();
   for (const item of items) {

@@ -1,15 +1,15 @@
 import { z } from "zod";
 import {
-  copyrightStatuses, licenseStatuses, providers,
-  type Artifact, type Brief, type Channel, type DiffPreview, type Funnel,
-  type License, type LicenseStatus, type Mode, type OpsEvent, type Pack, type PackStatus, type Provider,
+  providers, visualStyles,
+  type Artifact, type Brief, type Channel, type Funnel, type Mode,
+  type OpsEvent, type Pack, type PackChange, type PackStatus, type Provider,
 } from "@/src/contracts/ops-types";
 
 const packStatuses = ["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"] as const;
 const channelIds = ["xiaohongshu", "bilibili", "community", "tieba"] as const;
 const toolNames = [
   "folio_get_episode_hooks", "generate_creative_meme", "edit_creative_meme",
-  "render_slide2_chat", "run_copyright_engine", "manage_packs_and_licenses",
+  "render_slide2_chat", "manage_packs",
 ] as const;
 const string = z.string();
 const optionalString = string.optional();
@@ -23,16 +23,7 @@ const asset = z.object({
   id: string, packId: string, slot: z.enum(["slide_1_meme", "slide_2_chat", "social_copy"]),
   channel: z.enum(channelIds), mediaUrl: optionalString, copyTitle: optionalString,
   copyBody: optionalString, promptUsed: optionalString,
-  copyright: z.object({
-    assetId: string, status: z.enum(copyrightStatuses), score: z.number().optional(),
-    report: z.record(string, z.unknown()).optional(), mock: z.boolean(),
-  }).optional(),
 });
-const license = z.object({
-  workSlug: string, workTitle: string, licenseStatus: z.enum(licenseStatuses), version: count,
-  licensorName: optionalString, legalTicketNo: optionalString, authorizedEdition: optionalString,
-  validUntil: optionalString,
-}) satisfies z.ZodType<License>;
 const pack = episodeRef.extend({
   id: string, title: string, workTitle: string, episode: count, characterSlug: string, characterName: string,
   selectedProvider: z.enum(providers), selectedModel: string, piSessionId: string, hookPrompt: string,
@@ -43,20 +34,15 @@ const pack = episodeRef.extend({
     channel: z.enum(channelIds), utmCampaign: string, utmContent: string, targetUrl: string,
     externalPostUrl: optionalString, syncedAt: optionalString,
   }),
-  license,
+  visualStyle: z.enum(visualStyles),
 }) satisfies z.ZodType<Pack>;
-const patch = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("license"), licenseStatus: z.enum(licenseStatuses), legalTicketNo: optionalString,
-    authorizedEdition: optionalString, licensorName: optionalString, validUntil: optionalString }),
-  z.object({ kind: z.literal("pack"), status: z.enum(["APPROVED", "PUBLISHED", "ARCHIVED"]), externalPostUrl: optionalString }),
-]);
-export const diffSchema = z.object({
-  kind: z.literal("diff_preview"), id: string, sessionId: string, patch, expiresAt: string,
-  rows: z.array(z.object({ id: string, label: string, version: count, before: z.record(string, string), after: z.record(string, string) })),
-}) satisfies z.ZodType<DiffPreview>;
+const packChange = z.object({
+  packId: string, version: count, status: z.enum(["APPROVED", "PUBLISHED", "ARCHIVED"]), externalPostUrl: optionalString,
+}) satisfies z.ZodType<PackChange>;
 const artifact = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("pack"), pack }), diffSchema,
-  z.object({ kind: z.literal("records"), packs: z.array(pack), licenses: z.array(license).optional() }),
+  z.object({ kind: z.literal("pack"), pack }),
+  z.object({ kind: z.literal("pack_action"), changes: z.array(packChange) }),
+  z.object({ kind: z.literal("records"), packs: z.array(pack) }),
   z.object({ kind: z.literal("hooks"), hooks: episode.extend({ highlights: z.array(string), conflicts: z.array(string), questions: z.array(string) }) }),
   z.object({ kind: z.literal("insights"), packs: z.array(pack), recommendation: string }),
 ]) satisfies z.ZodType<Artifact>;
@@ -70,18 +56,24 @@ export const eventSchema = z.discriminatedUnion("type", [
 ]) satisfies z.ZodType<OpsEvent>;
 export const briefSchema = z.object({
   episodes: z.array(episode), newReleases: z.array(episodeRef).optional(), packs: z.array(pack), demo: z.boolean(), warning: optionalString,
-  models: z.record(z.enum(providers), string), imageModels: z.record(z.enum(providers), string), licenses: z.array(license),
+  models: z.record(z.enum(providers), string), imageModels: z.record(z.enum(providers), string),
 }) satisfies z.ZodType<Brief>;
-export const approvedSchema = z.object({ packs: z.array(pack) });
+export const packUpdatesSchema = z.object({ packs: z.array(pack) });
 
 export const modeLabels: Record<Mode, string> = {
-  morning: "清晨简报", studio: "对话创作室", assets: "资产与授权", insights: "试聊复盘",
+  morning: "清晨简报", studio: "视觉创作室", gallery: "视觉画廊", insights: "试聊复盘",
 };
 export const providerLabels: Record<Provider, string> = { gemini: "Gemini", openai: "OpenAI" };
 const defaultImageModels = {
   gemini: { id: "gemini-nano-banana-3", name: "Nano Banana 3" },
   openai: { id: "gpt-image-2", name: "GPT-Image 2" },
 };
+
+export function galleryModelLabel(pack: Pack) {
+  const imageId = pack.selectedModel.split(" + ")[1];
+  if (!imageId) return providerLabels[pack.selectedProvider];
+  return Object.values(defaultImageModels).find(model => model.id === imageId)?.name ?? imageId;
+}
 
 export function imageModelLabel(provider: Provider, imageModels?: Brief["imageModels"]) {
   const fallback = defaultImageModels[provider];
@@ -95,22 +87,24 @@ export const channelLabels: Record<Channel, string> = {
 export const packLabels: Record<PackStatus, string> = {
   DRAFT: "草稿", APPROVED: "已定稿", PUBLISHED: "已发布", ARCHIVED: "已归档",
 };
-export const licenseLabels: Record<LicenseStatus, string> = {
-  UNCONTACTED: "尚未联系", NEGOTIATING: "洽谈中", CONTRACTING: "合同签署中",
-  LICENSED_ORGANIC: "自然流量授权", LICENSED_COMMERCIAL: "商业投流授权",
+export const packTones: Record<PackStatus, string> = {
+  DRAFT: "neutral", APPROVED: "blue", PUBLISHED: "green", ARCHIVED: "neutral",
 };
+
 export const commands = [
   { token: "/pack", mode: "studio", label: "制作图文包" },
-  { token: "/assets", mode: "assets", label: "查询资产与授权" },
+  { token: "/gallery", mode: "gallery", label: "查看或查询图文包" },
+  { token: "/assets", mode: "gallery", label: "打开视觉画廊" },
   { token: "/funnel", mode: "insights", label: "复盘试聊漏斗" },
   { token: "/edit", mode: "studio", label: "改图或润色" },
+  { token: "/publish", mode: "studio", label: "登记发布链接" },
 ] as const;
 
 export function promptMode(message: string, mode: Mode): Mode {
   const token = message.trim().split(/\s+/, 1)[0];
+  if (token === "/publish" && mode === "gallery") return "gallery";
   const command = commands.find((item) => item.token === token);
   if (command) return command.mode;
-  if (token === "/publish") return "studio";
   // Only explicit shortcuts select a different tool set. Pi decides the intent of free text.
   return mode === "morning" ? "studio" : mode;
 }
@@ -165,4 +159,14 @@ export function safeLink(value?: string) {
 
 export function packName(pack: Pack) {
   return `${pack.workTitle} · 第 ${pack.episode} 集`;
+}
+
+export function postLink(value?: string) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password && ["https:", "http:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
 }

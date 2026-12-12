@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, mkdir, readFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "playwright-core";
 import type { Brief, OpsEvent } from "../src/contracts/ops-types";
-import { launchBrowser } from "../src/server/browser";
+import { launchBrowser, resolveChromiumPath } from "../src/server/browser";
 import { freePort, startPostgres } from "./postgres";
 import { isolateDemo } from "./demo-env";
 
@@ -21,6 +21,7 @@ const origin = "http://127.0.0.1:" + port;
 const password = randomBytes(24).toString("hex");
 process.env.OPS_ACCESS_TOKEN = password;
 process.env.METRICS_TOKEN = randomBytes(24).toString("hex");
+process.env.CRON_SECRET = randomBytes(24).toString("hex");
 const { migrate, pool } = await import("../src/server/db/postgres");
 const artifacts = ".local/browser";
 await mkdir(artifacts, { recursive: true });
@@ -63,6 +64,8 @@ async function exercise(page: Page) {
     const output = await response;
     assert.equal(output.status(), 200);
     assert.match(output.headers()["content-type"], /^text\/event-stream/);
+    assert.equal(output.headers()["x-accel-buffering"], "no");
+    assert.match(output.headers()["cache-control"], /no-transform/);
     await page.waitForFunction(() => window.chatBodies.length > 0);
     const raw = await page.evaluate(() => window.chatBodies.shift()!);
     const events = raw.split(/\r?\n/).filter(line => line.startsWith("data:"))
@@ -75,14 +78,19 @@ async function exercise(page: Page) {
     await get("prompt-send").waitFor();
     return events;
   }
-  async function confirm() {
-    const response = page.waitForResponse(r => r.url() === origin + "/api/approve");
-    await get("confirm-preview").click();
+  async function save(button: string) {
+    const response = page.waitForResponse(r => r.url() === origin + "/api/packs");
+    await get(button).click();
     assert.equal((await response).status(), 200);
   }
   await page.goto(origin);
-  const crossSite = await page.request.post(origin + "/api/approve", { data: {}, headers: { Origin: "https://example.org" } });
+  const crossSite = await page.request.post(origin + "/api/packs", { data: {}, headers: { Origin: "https://example.org" } });
   assert.equal(crossSite.status(), 403);
+  const cron = (token: string) => fetch(origin + "/api/internal/cron", {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+  });
+  assert.equal((await cron(process.env.METRICS_TOKEN!)).status, 401);
+  assert((await cron(process.env.CRON_SECRET!)).ok);
   await get("brief-episode").waitFor();
   const before = await readBrief();
   assert(before.demo && before.episodes.length > 0);
@@ -94,26 +102,9 @@ async function exercise(page: Page) {
   assert(await page.locator("html.dark").count());
   await capture("morning-dark");
   await get("theme-toggle").click();
-  // A work on the weekly schedule can be licensed before the first creative exists.
-  const work = "kusuriya-s3-2026";
-  assert(!before.packs.some(p => p.workSlug === work));
-  await get("mode-assets").click();
-  const preflight = await send("/assets 将药屋少女的呢喃的授权更新为洽谈中，工单号 LG-2026-018");
-  assert(preflight.some(e => e.type === "artifact" && e.artifact.kind === "diff_preview"
-    && e.artifact.rows.some(row => row.id === work && row.version === 0)));
-  assert(!(await readBrief()).licenses.some(l => l.workSlug === work));
-  await capture("license-preview");
-  await confirm();
-  const licenseOnly = get("license-row-" + work);
-  await licenseOnly.waitFor();
-  assert.match(await licenseOnly.innerText(), /LG-2026-018/);
-  const approved = await readBrief();
-  assert(!approved.packs.some(p => p.workSlug === work));
-  assert.equal(approved.licenses.find(l => l.workSlug === work)?.version, 1);
-  await capture("license-only");
-  await get("mode-morning").click();
   await get("prompt-input").fill("@");
   await page.getByRole("option", { name: /猫猫/ }).first().click();
+  await get("visual-style-micro_expression").click();
   await get("provider-openai").click();
   const created = await send("画一张夜宴海报，提升开聊转化率");
   assert(created.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
@@ -123,8 +114,11 @@ async function exercise(page: Page) {
   const [pack] = (await readBrief()).packs;
   assert.equal(pack.status, "DRAFT");
   assert.equal(pack.selectedProvider, "openai");
-  assert.equal(pack.license.legalTicketNo, "LG-2026-018");
-  assert.equal(pack.license.licenseStatus, "NEGOTIATING");
+  assert.equal(pack.visualStyle, "micro_expression");
+  const copy = pack.assets.find(asset => asset.slot === "social_copy");
+  assert(copy?.copyTitle && copy.copyBody);
+  assert(!/[\r\n]/.test(copy.copyTitle) && [...copy.copyTitle].length <= 20);
+  assert([...copy.copyBody].length <= 90);
   assert.equal(pack.piSessionId, session?.sessionId);
   const link = new URL(pack.link.targetUrl);
   assert.equal(link.pathname, "/work/" + pack.workSlug);
@@ -135,17 +129,30 @@ async function exercise(page: Page) {
   assert.equal(link.searchParams.get("utm_source"), pack.link.channel);
   assert.equal(link.searchParams.get("utm_campaign"), pack.link.utmCampaign);
   for (const image of pack.assets.filter(a => a.mediaUrl)) {
-    assert.equal(image.copyright?.status, "PASS");
     const bytes = await (await page.request.get(origin + image.mediaUrl)).body();
     const w = bytes.readUInt32BE(16), h = bytes.readUInt32BE(20);
     assert.equal(w * 4, h * 3);
     if (image.slot === "slide_2_chat") assert.deepEqual([w, h], [1080, 1440]);
   }
   await capture("studio");
-  await confirm();
-  assert.equal((await readBrief()).packs[0].status, "APPROVED");
+  for (const id of ["poster-primary", "poster-alternate"]) {
+    await get(id).click();
+    const viewer = get("poster-lightbox");
+    await viewer.waitFor();
+    await viewer.locator("img").evaluate((img: HTMLImageElement) => img.decode());
+    assert.equal(await viewer.locator("img").getAttribute("src"),
+      pack.assets.find(a => a.slot === (id === "poster-primary" ? "slide_1_meme" : "slide_2_chat"))?.mediaUrl);
+    await get("lightbox-zoom-in").click();
+    assert.match(await viewer.innerText(), /150%/);
+    if (id === "poster-primary") {
+      await capture("lightbox");
+      await page.keyboard.press("Escape");
+    } else await get("lightbox-close").click();
+    await viewer.waitFor({ state: "hidden" });
+  }
+  // Export directly from the new draft, before any status change.
   const downloaded = page.waitForEvent("download");
-  await get("export-pack").click();
+  await get("draft-export").click();
   const file = await downloaded;
   assert.match(file.suggestedFilename(), /\.zip$/);
   const zip = await readFile(await file.path());
@@ -154,20 +161,16 @@ async function exercise(page: Page) {
   for (const name of ["01-引流梗图.png", "02-站内试聊.png", "发布文案.txt", "试聊链接.txt", pack.link.targetUrl]) {
     assert(zip.includes(Buffer.from(name)));
   }
-  await get("mode-assets").click();
-  await get("records-table").waitFor();
-  await get("provider-gemini").click();
-  const proposed = await send("/assets 将药屋少女的呢喃的发行方授权更新为合同签署中，工单号 LG-2026-019");
-  const second = proposed.find(e => e.type === "session");
-  assert.equal(second?.provider, "gemini");
-  assert.equal(second?.sessionId, session?.sessionId);
-  assert(proposed.some(e => e.type === "artifact" && e.artifact.kind === "diff_preview"));
-  assert.equal((await readBrief()).packs[0].license.version, 1);
-  await capture("assets");
-  await confirm();
-  const updated = (await readBrief()).packs[0];
-  assert.equal(updated.license.version, 2);
-  assert.equal(updated.license.licenseStatus, "CONTRACTING");
+  assert.equal((await readBrief()).packs[0].status, "DRAFT");
+  await save("finalize-pack");
+  assert.equal((await readBrief()).packs[0].status, "APPROVED");
+  await get("finalize-pack").waitFor({ state: "hidden" });
+  const url = "https://example.org/posts/banquet";
+  await get("publish-url").fill(url);
+  await save("publish-pack");
+  const published = (await readBrief()).packs[0];
+  assert.equal(published.status, "PUBLISHED");
+  assert.equal(published.link.externalPostUrl, url);
   const row = { utmContent: pack.id, syncedAt: new Date().toISOString(), clicks: 120, guestTurn1Users: 72, guestTurn2Users: 48, registeredUsers: 12 };
   const metrics = await fetch(origin + "/api/metrics", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.METRICS_TOKEN },
@@ -175,11 +178,24 @@ async function exercise(page: Page) {
   });
   assert(metrics.ok);
   assert.equal((await readBrief()).packs[0].link.guestTurn2Users, 48);
+  await get("mode-gallery").click();
+  await get("gallery-grid").waitFor();
+  await send("/assets");
+  await get("gallery-card").waitFor();
+  await get("gallery-grid").getByText(/^60(?:\.0)?%$/).first().waitFor();
+  assert.match(await get("gallery-grid").innerText(), /GPT-Image 2/);
+  await capture("gallery");
+  await get("gallery-view-table").click();
+  await get("gallery-table").waitFor();
+  assert.match(await get("gallery-table").innerText(), /药屋/);
+  await capture("gallery-table");
+  await get("gallery-view-grid").click();
   await get("mode-insights").click();
   await send("/funnel");
   await get("insights").waitFor();
   await capture("insights");
   await get("mode-studio").click();
+  await get("provider-gemini").click();
   const body = page.locator(".ops-copy-text").first();
   await body.evaluate(node => {
     const range = new Range();
@@ -189,14 +205,14 @@ async function exercise(page: Page) {
     selection.addRange(range);
   });
   await chatAction(() => page.getByRole("button", { name: "润色所选文案" }).click());
-  await get("confirm-preview").waitFor();
+
   await get("prompt-send").waitFor();
   const latest = (await readBrief()).packs;
   assert.equal(latest[0].selectedProvider, "gemini");
   assert.notEqual(latest[0].id, pack.id);
   assert.notEqual(latest[0].assets.find(a => a.slot === "social_copy")?.copyBody,
     pack.assets.find(a => a.slot === "social_copy")?.copyBody);
-  assert.equal(latest.find(p => p.id === pack.id)?.status, "APPROVED");
+  assert.equal(latest.find(p => p.id === pack.id)?.status, "PUBLISHED");
   async function cover(pack: Brief["packs"][number]) {
     const path = pack.assets.find(asset => asset.slot === "slide_1_meme")?.mediaUrl;
     assert(path);
@@ -204,13 +220,21 @@ async function exercise(page: Page) {
     assert.equal(response.status(), 200);
     return response.body();
   }
-  const edited = await send("把标题字改大一点");
-  assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
-  let source = (await readBrief()).packs[0];
-  assert.notEqual(source.id, latest[0].id);
-  assert(!(await cover(source)).equals(await cover(latest[0])));
+  let source = latest[0];
+  for (const action of ["edit-title", "edit-lighting", "edit-copy"]) {
+    const edited = await chatAction(() => get(action).click());
+    assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
+    const next = (await readBrief()).packs[0];
+    assert.notEqual(next.id, source.id);
+    assert.equal(next.selectedProvider, "gemini");
+    assert.equal(next.visualStyle, pack.visualStyle);
+    assert.equal(next.assets.find(a => a.slot === "slide_2_chat")?.mediaUrl,
+      source.assets.find(a => a.slot === "slide_2_chat")?.mediaUrl);
+    assert(!(await cover(next)).equals(await cover(source)));
+    source = next;
+  }
   for (const provider of ["openai", "gemini"] as const) {
-    const rerun = await chatAction(() => get("regenerate-" + provider).click());
+    const rerun = await chatAction(() => get("regenerate-alternate").click());
     assert(rerun.some(e => e.type === "session" && e.provider === provider && e.sessionId === pack.piSessionId));
     assert(rerun.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
     const { packs } = await readBrief();
@@ -229,37 +253,31 @@ async function exercise(page: Page) {
     assert.equal(await get("provider-" + provider).getAttribute("aria-pressed"), "true");
     source = next;
   }
+  await get("publish-url").fill("https://example.org/posts/second");
+  await save("publish-pack");
+  assert.equal((await readBrief()).packs[0].status, "PUBLISHED");
+  await get("mode-gallery").click();
+  await send("/gallery");
+  await capture("gallery-collection");
+  await get("mode-studio").click();
   await page.setViewportSize({ width: 390, height: 844 });
-  async function checkModelLabels() {
-    const labels = page.locator(".ops-model-label:visible");
-    assert.equal(await labels.count(), 2);
-    assert(await labels.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1)));
-  }
-  await checkModelLabels();
   await capture("mobile-studio");
   await page.getByRole("button", { name: "画布", exact: true }).click();
   await get("slide-2").waitFor();
-  await checkModelLabels();
   await capture("mobile-canvas");
+  await get("poster-primary").click();
+  await get("poster-lightbox").waitFor();
+  await get("lightbox-close").click();
   await get("mode-insights").click();
   await capture("mobile-insights");
-  await get("mode-assets").click();
-  await capture("mobile-assets");
-  const matrix = page.locator(".ops-records-scroll");
-  assert(await matrix.evaluate(el => el.scrollWidth > el.clientWidth));
-  await matrix.evaluate(el => { el.scrollLeft = el.scrollWidth; });
-  assert(await matrix.evaluate(el => el.scrollLeft > 0));
-  await page.getByRole("button", { name: "Pi 对话", exact: true }).click();
-  await get("prompt-input").waitFor();
-  await page.getByRole("button", { name: "返回矩阵", exact: true }).click();
+  await get("mode-gallery").click();
+  await get("gallery-grid").waitFor();
+  await capture("mobile-gallery");
+  await get("gallery-view-table").click();
+  await get("gallery-table").waitFor();
+  await capture("mobile-table");
   await get("mode-morning").click();
   await capture("mobile");
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await get("mode-studio").click();
-  await send("查星际牛仔的授权");
-  await get("records-table").waitFor();
-  assert.match(await get("records-table").innerText(), /星际牛仔/);
-  assert.doesNotMatch(await get("records-table").innerText(), /药屋/);
   assert.deepEqual(errors, []);
 }
 
@@ -267,7 +285,12 @@ try {
   await migrate();
   const { installDemoSnapshot } = await import("./demo-snapshot");
   await installDemoSnapshot(db.url);
-  const next = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)], { stdio: "inherit" });
+  await cp(".next/static", ".next/standalone/.next/static", { recursive: true });
+  const next = spawn(process.execPath, [".next/standalone/server.js"], {
+    stdio: "inherit",
+    env: { ...process.env, HOSTNAME: "127.0.0.1", PORT: String(port), OPS_ORIGIN: origin,
+      OPS_APP_ROOT: process.cwd(), CHROMIUM_PATH: await resolveChromiumPath() },
+  });
   const exited = once(next, "exit");
   try {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -284,7 +307,7 @@ try {
         await page.screenshot({ path: join(artifacts, "failure.png") });
         throw error;
       }
-      console.info("PASS · Next browser / Pi SSE / preview / license diff / metrics");
+      console.info("PASS · Next / Pi SSE / composition / zoom / ZIP / edits / gallery / publishing / metrics / cron");
     } finally { await browser.close(); }
   } finally {
     next.kill("SIGTERM");

@@ -15,22 +15,18 @@ export async function installDemoSnapshot(localUrl: string) {
     throw Error("本机历史演示样本初始化失败");
   }
   const pack = draft.artifact.pack;
-  if (pack.workSlug !== "cowboy-bebop-tv" ||
-      !pack.assets.filter(a => a.mediaUrl).every(a => a.copyright?.mock && a.copyright.status === "PASS")) {
+  if (pack.workSlug !== "cowboy-bebop-tv" || pack.status !== "DRAFT") {
     throw Error("演示样本状态异常");
   }
-  // This is a fixture from yesterday, not an approval operation on an editor's draft.
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("DELETE FROM growth.approvals WHERE session_id=$1", [pack.piSessionId]);
-    await client.query(`UPDATE growth.work_licenses SET license_status='LICENSED_ORGANIC',
-        authorized_edition='演示合同 · 社媒版', updated_by='demo-fixture' WHERE work_slug=$1`, [pack.workSlug]);
-    await client.query(`UPDATE growth.packs SET status='PUBLISHED',
+    await client.query(`UPDATE growth.packs SET status='PUBLISHED', version=version+1,
         created_at=now()-interval '1 day', published_at=now()-interval '1 day'
         WHERE id=$1 AND status='DRAFT'`, [pack.id]);
     await client.query(`UPDATE growth.pack_links SET clicks=200, guest_turn1_users=118,
-        guest_turn2_users=71, registered_users=19, synced_at=now() WHERE pack_id=$1`, [pack.id]);
+        guest_turn2_users=71, registered_users=19, external_post_url=$2, synced_at=now()
+        WHERE pack_id=$1`, [pack.id, "https://example.test/posts/folio-ops-demo"]);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

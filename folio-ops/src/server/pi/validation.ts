@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { copyrightStatuses, licenseStatuses, providers } from "../../contracts/ops-types";
+import { providers, visualStyles } from "../../contracts/ops-types";
 
-export const uuid = z.uuid();
+export const uuid = z.uuid().transform(value => value.toLowerCase());
 export const slug = z.string().max(160).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
 export const sceneSlug = z.string().max(160).regex(/^[a-z0-9][a-z0-9_-]*$/);
 export const channel = z.enum(["xiaohongshu", "bilibili", "community", "tieba"]);
+export const coverReferenceLimit = 4;
 
 const episodeRef = z.strictObject({ workSlug: slug, chapterSlug: slug });
 const episode = episodeRef.extend({
@@ -19,58 +20,57 @@ const episode = episodeRef.extend({
 });
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(value => !value.includes("\0"));
+const copyText = (max: number) => z.string().trim().refine(value => {
+  const length = Array.from(value).length;
+  return length > 0 && length <= max && !/[\r\n\u2028\u2029\0]|https?:\/\/|\?explore=/iu.test(value);
+});
+export const copyTitle = copyText(20).describe("一行简体中文标题，最多 20 个字符。");
+export const copyBody = copyText(90).refine(value => {
+  const sentences = value.split(/[。！？!?]+|\.(?=\s|$)/u).filter(part => /[\p{L}\p{N}]/u.test(part));
+  return sentences.length >= 2 && sentences.length <= 3;
+}).describe("2 至 3 句当集冲突引子，最多 90 个字符，不含深链。");
+
 const packStatus = z.enum(["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"]);
+const visualStyle = z.enum(visualStyles);
 const packFilters = z.strictObject({
-  packIds: z.array(uuid).min(1).max(100).optional(),
+  packIds: z.array(uuid).min(1).max(500).optional(),
   workSlug: slug.optional(),
   status: packStatus.optional(),
-  licenseStatus: z.enum(licenseStatuses).optional(),
-  copyrightStatus: z.enum(copyrightStatuses).optional(),
+  visualStyle: visualStyle.optional(),
   channel: channel.optional(),
   minRate: z.number().min(0).max(1).optional(),
   search: text(200).optional(),
 });
-const patch = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("license"),
-    licenseStatus: z.enum(licenseStatuses),
-    legalTicketNo: text(120).optional(),
-    authorizedEdition: text(600).optional(),
-    licensorName: text(200).optional(),
-    validUntil: z.iso.datetime({ offset: true }).optional(),
-  }),
-  z.strictObject({
-    kind: z.literal("pack"),
-    status: z.enum(["APPROVED", "PUBLISHED", "ARCHIVED"]),
-    externalPostUrl: z.url({ protocol: /^https?$/ }).max(2000).optional(),
-  }),
-]);
 
 export const chatRequest = z.strictObject({
   sessionId: uuid.optional(),
   provider: z.enum(providers),
   message: text(12000),
-  mode: z.enum(["morning", "studio", "assets", "insights"]),
+  mode: z.enum(["morning", "studio", "gallery", "insights"]),
   episode: episode.optional(),
   packId: uuid.optional(),
   channel: channel.optional(),
   selection: z.string().min(1).max(6000).refine(value => value.trim().length > 0).optional(),
   regenerate: z.boolean().optional(),
+  visualStyle: visualStyle.optional(),
 });
 
 export const toolInputs = {
   folio_get_episode_hooks: episodeRef,
   generate_creative_meme: z.strictObject({
-    prompt: text(10000), aspectRatio: z.literal("3:4"), referenceImages: z.array(uuid).max(4).optional(),
+    prompt: text(10000), aspectRatio: z.literal("3:4"), referenceImages: z.array(uuid).max(coverReferenceLimit).optional(),
   }),
-  edit_creative_meme: z.strictObject({ assetId: uuid, editInstruction: text(4000) }),
+  edit_creative_meme: z.strictObject({
+    assetId: uuid, editInstruction: text(4000), referenceImages: z.array(uuid).max(coverReferenceLimit - 1).optional(),
+  }),
   render_slide2_chat: episodeRef.extend({
-    characterSlug: sceneSlug, hookPrompt: text(600), title: text(150), copyBody: text(6000),
+    characterSlug: sceneSlug, hookPrompt: text(600), title: copyTitle, copyBody,
   }),
-  run_copyright_engine: z.strictObject({ assetId: uuid }),
-  manage_packs_and_licenses: z.strictObject({
+  manage_packs: z.strictObject({
     action: z.enum(["query", "preview", "insights"]),
-    filters: packFilters, patch: patch.optional(), recommendation: text(1200).optional(),
+    filters: packFilters,
+    status: z.enum(["APPROVED", "PUBLISHED", "ARCHIVED"]).optional(),
+    externalPostUrl: z.url({ protocol: /^https?$/ }).max(2000).optional(),
   }),
 };
 

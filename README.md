@@ -1,6 +1,6 @@
-# Folio 时光 · 图文运营工作台
+# Folio 时光 · 视觉运营工作台
 
-在同一个对话里选分集、写开聊问题、做双图、核对授权，再看有多少读者进站和角色聊了起来。
+从当集人物冲突出发，创作一张 3:4 主海报和一张角色试聊图。附上短文案和专属深链，在视觉图库比较每版海报带来的开聊率。
 
 ## 一键体验
 
@@ -14,32 +14,26 @@ node start.mjs
 
 如果旧版本在安装 sharp 时提示 `Please add node-addon-api`，在仓库根目录执行 `git pull --ff-only`，再运行 `node start.mjs`。启动器会重新安装未完成的依赖，并优先使用对应平台的预编译包。无需删除演示数据或卸载系统的 libvips。单独重装依赖可运行 `node start.mjs --install-only`。
 
-**演示模式使用真实 Pi 会话、PostgreSQL、浏览器截图和审批事务。** 文本推理、图像供应商、剧情资料、角色回复和检测回执使用本地样例，界面标出演示状态。演示不会发送线上请求。演示封面由本机浏览器按代码绘制，样例剧情与投递数据不代表线上发布记录。
+**演示模式使用真实 Pi 会话、PostgreSQL、浏览器截图和 ZIP 导出。** 推理、海报、剧情、角色回复和历史数据均用本地样例，无需模型密钥。
 
-1. 从简报点选剧集，或在输入框键入 `@猫猫`。选 `Gemini · Nano Banana 3` 或 `OpenAI · GPT-Image 2`，发送“画一张夜宴海报”。也可用 `/pack` 明确发起制作。
-2. 对着画布说“把标题字改大一点”，或用 `/edit` 改图。点「同题重出一版」中的模型会生成独立草稿，沿用原剧集、角色、开聊问题与渠道。确认定稿后可导出 ZIP。
-3. 在资产视图发送 `/assets 将药屋少女的呢喃的发行方授权更新为洽谈中，工单号 LG-2026-019`。已在周更目录中的作品可以先登记授权，后做首份草稿。核对预览并点击确认才会写入授权台账。
+1. 从简报点选剧集，或在输入框键入 `@猫猫`。选 Gemini 或 OpenAI 和一种构图，发送「画一张夜宴海报」，也可用 `/pack`。
+2. 点击双图看原图，选中短文案润色，用快捷动作或 `/edit` 精修。切换另一家模型同题重出，会保留原稿和独立的转化数据。
+3. 直接导出双图 ZIP、定稿或登记外站发布链接。工作台不会代发。输入 `/gallery` 或 `/assets` 查看 3:4 海报墙，右上角可切换紧凑列表。
 4. 用 `/funnel` 复盘点击、首轮、两轮和注册认领。没有回流数据时不估算转化率。
 
-## 正式接入
+## Cloudflare 上线
 
-完整配置见 [环境变量示例](folio-ops/.env.example) 和 [服务契约](folio-ops/docs/INTEGRATIONS.md)。在常驻 Node 主机部署，运行目录必须为 folio-ops。使用独立的 PostgreSQL 数据库和可持久写入的私有数据目录，配置代理 TLS 和运营访问凭证。
+按 [Cloudflare Containers 部署手册](folio-ops/docs/CLOUDFLARE_DEPLOY.md) 准备 Access、私有 R2、Hyperdrive 和托管 PostgreSQL，再部署 Worker 与容器。生产容器无持久磁盘依赖。旧版升级请先备份数据，运行迁移并复制原图到私有桶。接入分集、角色试演和读者站指标请看 [联调手册](folio-ops/docs/INTEGRATIONS.md)。
+
+## 验证
 
 ```sh
 node start.mjs --install-only
 cd folio-ops
-cp -n .env.example .env.local
-# 在本机填写 .env.local 或使用部署环境注入配置
-npm run migrate
-npm run build
-npm start
+npm run verify
 ```
 
-生产启动默认只监听回环地址。HTTP Basic 用户为 `ops`，密码为运行环境的 `OPS_ACCESS_TOKEN`。反向代理必须保留 Host、Origin、Authorization，关闭 SSE 缓冲，配置与外部地址一致的 OPS_ORIGIN。该版本面向同一信任域下的一组编辑，用户权限分层由上游网关负责。
-
-## 验证
-
-在 folio-ops 目录运行 `npm run verify`，依次完成类型检查、自动化测试、生产构建、浏览器联调和 Git 暂存区全量脱敏检查。测试不需要线上密钥，使用临时数据库。浏览器截图写入被 Git 忽略的 .local/browser。单独执行浏览器检查前先运行 `npm run build`。
+依次执行前后端与 Worker 类型检查、Wrangler 试打包、自动化测试、Next 生产构建、镜像文件结构和 standalone 实跑、浏览器联调及 Git 暂存区全量脱敏检查。测试用临时 PostgreSQL，无需线上密钥。浏览器截图保存在本地 .local/browser。Docker 实构建命令见部署手册。
 
 根目录可用 `git config --local core.hooksPath .githooks` 启用提交检查。提交前执行 `python3 tools/check_public_repository.py --index`，提交后执行 `python3 tools/check_public_repository.py --tree HEAD`。凭据、部署地址和真实运营素材只保留在私有环境。
 

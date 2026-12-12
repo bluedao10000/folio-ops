@@ -1,18 +1,20 @@
 "use client";
 
-import { ArrowUp, AtSign, NavArrowDown, Square, Xmark } from "iconoir-react";
+import { ArrowUp, AtSign, Eye, MediaImage, NavArrowDown, SplitArea, Square, ViewColumns2, Xmark } from "iconoir-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { Brief, Channel, Episode, Mode, Provider } from "@/src/contracts/ops-types";
+import { styleLabels, visualStyles, type Brief, type Channel, type Episode, type Mode, type Provider, type VisualStyle } from "@/src/contracts/ops-types";
 import { channelLabels, commands, imageModelLabel } from "../site/ops-data";
 
+const styleIcons = { diagonal_split: SplitArea, micro_expression: Eye, contrast_comic: ViewColumns2, clue_board: MediaImage };
+
 export function PromptBar({
-  mode, value, episodes, episode, channel, provider, imageModels, busy, disabled, focusKey, onChange, onEpisode,
-  onChannel, onProvider, onSend, onStop, onDetach,
+  mode, value, episodes, episode, channel, provider, imageModels, visualStyle, busy, disabled, focusKey, onChange, onEpisode,
+  onChannel, onProvider, onVisualStyle, onSend, onStop, onDetach,
 }: {
   mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; provider: Provider;
-  imageModels?: Brief["imageModels"]; busy: boolean; disabled: boolean; focusKey: number;
+  imageModels?: Brief["imageModels"]; visualStyle: VisualStyle; busy: boolean; disabled: boolean; focusKey: number;
   onChange(value: string): void; onEpisode(episode: Episode): void; onChannel(channel: Channel): void;
-  onProvider(provider: Provider): void; onSend(value: string): void; onStop(): void; onDetach(): void;
+  onProvider(provider: Provider): void; onVisualStyle(style: VisualStyle): void; onSend(value: string): void; onStop(): void; onDetach(): void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const lastFocus = useRef(0);
@@ -103,7 +105,7 @@ export function PromptBar({
   }
 
   return (
-    <div className="ops-prompt-wrap">
+    <div className="ops-prompt-wrap" data-testid="chat-composer">
       {menuOpen && (options > 0 || mention) && (
         <div id={listId} className="ops-completion" role="listbox" aria-label={mention ? "剧集建议" : "指令建议"}>
           {options === 0 && <p>没有匹配的剧集</p>}
@@ -121,6 +123,15 @@ export function PromptBar({
         </div>
       )}
       <div className="ops-prompt">
+        {production && (
+          <div className="ops-style-pills" role="group" aria-label="构图预设">
+            {visualStyles.map((style) => {
+              const Icon = styleIcons[style];
+              return <button key={style} type="button" data-testid={`visual-style-${style}`} aria-pressed={style === visualStyle}
+                disabled={busy || disabled} onClick={() => onVisualStyle(style)}><Icon width={13} height={13} />{styleLabels[style]}</button>;
+            })}
+          </div>
+        )}
         {production && episode && (
           <div className="ops-prompt-context">
             <AtSign width={13} height={13} aria-hidden="true" /> <span>{episode.workTitle} · 第 {episode.episode} 集</span>
@@ -130,7 +141,7 @@ export function PromptBar({
         <textarea ref={input} aria-label="给 Pi 发送指令" data-testid="prompt-input" value={value} rows={2} maxLength={4_000}
           aria-controls={menuOpen && (options > 0 || mention) ? listId : undefined}
           aria-activedescendant={menuOpen && options > 0 ? `${listId}-${active}` : undefined}
-          placeholder={mode === "assets" ? "用自然语言查找图文包或更新授权…" : mode === "insights" ? "想复盘哪部作品或哪个渠道？" : "问 Pi，或输入 @ 选剧集、/ 选指令…"}
+          placeholder={mode === "gallery" ? "查找海报、登记发布链接或归档…" : mode === "insights" ? "想复盘哪部作品或哪个渠道？" : "描述构图、人物表情或光影，输入 @ 选剧集…"}
           onChange={(event) => { onChange(event.target.value); setCursor(event.target.selectionStart); setIndex(0); setDismissed(undefined); }}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onSelect={(event) => setCursor(event.currentTarget.selectionStart)} onKeyDown={keyDown} />

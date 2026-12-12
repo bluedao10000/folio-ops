@@ -30,7 +30,8 @@ export async function readJson(input: Request | Response, limit = 64 * 1024): Pr
       }
       chunks.push(value);
     }
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length))) as unknown;
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false })
+      .decode(Buffer.concat(chunks, length))) as unknown;
   } catch (error) {
     if (error instanceof OpsError) throw error;
     throw new OpsError(400, "JSON 内容无效");

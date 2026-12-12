@@ -1,11 +1,58 @@
 "use client";
 
 import { ArrowRight, Check, MediaImage, WarningCircle } from "iconoir-react";
-import { useEffect, useRef, type ReactNode } from "react";
-import type { Mode } from "@/src/contracts/ops-types";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { Mode, Pack, PackChange } from "@/src/contracts/ops-types";
 import type { Turn } from "../site/useOps";
+import { packLabels, postLink } from "../site/ops-data";
 
-function AgentReply({ turn, onOpen }: { turn: Turn; onOpen(id: string): void }) {
+interface ActionProps {
+  packs?: ReadonlyMap<string, Pack>;
+  busy?: boolean;
+  onSave?(changes: PackChange[]): Promise<boolean>;
+}
+
+function PackAction({ changes, packs, busy, onSave }: ActionProps & { changes: PackChange[] }) {
+  const [result, setResult] = useState("");
+  const [saved, setSaved] = useState(false);
+  const stale = changes.some(({ packId, version }) => {
+    const pack = packs?.get(packId);
+    return pack && pack.version !== version;
+  });
+
+  async function save() {
+    if (busy || saved || !onSave) return;
+    setResult("");
+    try {
+      if (await onSave(changes)) {
+        setSaved(true);
+        setResult("操作已保存");
+      }
+    } catch (error) {
+      setResult(error instanceof Error ? error.message : "无法保存图文包");
+    }
+  }
+
+  if (!changes.length) return null;
+  return (
+    <section className="ops-pack-action">
+      <h3>Pi 建议的操作</h3>
+      <ul>
+        {changes.map(({ packId, status, externalPostUrl }) => {
+          const url = postLink(externalPostUrl);
+          return <li key={packId}><span>{packs?.get(packId)?.title ?? packId}</span><strong>{packLabels[status]}</strong>
+            {url && <a href={url} target="_blank" rel="noreferrer" title={url}>{url}</a>}</li>;
+        })}
+      </ul>
+      {result && <p role={saved ? "status" : "alert"}>{result}</p>}
+      {!result && stale && <p role="status">图文包已有变更，请重新查询。</p>}
+      <button className="ops-button ops-primary" type="button" data-testid="pack-action-apply"
+        disabled={busy || saved || stale || !onSave} onClick={save}>{saved ? "已应用" : "应用操作"}</button>
+    </section>
+  );
+}
+
+function AgentReply({ turn, onOpen, ...actions }: ActionProps & { turn: Turn; onOpen(id: string): void }) {
   const thinking = !turn.ended && !turn.text && !turn.tools.length;
   return (
     <div className="ops-agent-reply">
@@ -40,12 +87,13 @@ function AgentReply({ turn, onOpen }: { turn: Turn; onOpen(id: string): void }) 
       {turn.result && <button type="button" className="ops-chat-pack" onClick={() => onOpen(turn.result!.packId)}>
         <MediaImage width={16} height={16} /><span>{turn.result.title}</span><ArrowRight width={15} height={15} />
       </button>}
+      {turn.ended === "done" && turn.actions?.map((changes, index) => <PackAction key={index} changes={changes} {...actions} />)}
     </div>
   );
 }
 
-export function ChatThread({ turns, mode, blank, footer, onOpen }: {
-  turns: Turn[]; mode: Mode; blank?: ReactNode; footer?: ReactNode; onOpen(id: string): void;
+export function ChatThread({ turns, mode, blank, onOpen, ...actions }: ActionProps & {
+  turns: Turn[]; mode: Mode; blank?: ReactNode; onOpen(id: string): void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -55,7 +103,7 @@ export function ChatThread({ turns, mode, blank, footer, onOpen }: {
   useEffect(() => {
     const area = scroll.current;
     if (stick.current && area) area.scrollTop = area.scrollHeight;
-  }, [last, footer]);
+  }, [last]);
 
   return (
     <div ref={scroll} className="ops-thread-scroll" onScroll={(event) => {
@@ -67,10 +115,9 @@ export function ChatThread({ turns, mode, blank, footer, onOpen }: {
         {current.map((turn) => (
           <div className="ops-turn" key={turn.id}>
             <div className="ops-user-msg">{turn.selection && <blockquote>{turn.selection}</blockquote>}{turn.prompt}</div>
-            <AgentReply turn={turn} onOpen={onOpen} />
+            <AgentReply turn={turn} onOpen={onOpen} {...actions} />
           </div>
         ))}
-        {footer}
       </div>
     </div>
   );

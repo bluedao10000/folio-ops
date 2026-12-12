@@ -1,0 +1,48 @@
+name: Folio Ops container image
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/folio-ops]
+    paths:
+      - folio-ops/Dockerfile
+      - folio-ops/.dockerignore
+      - .github/workflows/container-image.yml
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build standalone Linux image
+        run: docker build --platform linux/amd64 -t folio-ops:verify ./folio-ops
+      - name: Check Chromium, CJK fonts and application files
+        run: |
+          docker run --rm --entrypoint sh folio-ops:verify -ec '
+            test "$(id -u)" -ne 0
+            test -s server.js
+            test -s .pi/skills/folio-campaign/SKILL.md
+            test -d .next/static
+            test ! -e .env.local
+            chromium --version
+            fc-match "Noto Sans CJK SC:lang=zh-cn" | grep "Noto Sans CJK"
+            fc-match "Noto Serif CJK SC:lang=zh-cn" | grep "Noto Serif CJK"
+            node -e "require(\"sharp\")"
+          '
+      - name: Check startup and reject unauthenticated API access
+        run: |
+          export OPS_ACCESS_TOKEN="$(openssl rand -hex 32)"
+          docker run --detach --rm --name folio-check -e OPS_ACCESS_TOKEN -p 127.0.0.1:3000:3000 folio-ops:verify
+          trap 'docker stop folio-check' EXIT
+          for attempt in {1..30}; do
+            status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/brief || true)"
+            if [ "$status" = 401 ]; then exit 0; fi
+            sleep 1
+          done
+          docker logs folio-check
+          exit 1

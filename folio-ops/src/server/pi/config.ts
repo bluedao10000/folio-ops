@@ -5,11 +5,7 @@ export class OpsError extends Error {}
 
 export const isDemo = () => process.env.OPS_DEMO === "1";
 
-export const appRoot = () => process.cwd();
-
-export function sessionRoot() {
-  return resolve(process.env.OPS_DATA_DIR ?? ".ops-data", isDemo() ? "pi-demo" : "pi");
-}
+export const appRoot = () => resolve(process.env.OPS_APP_ROOT?.trim() || process.cwd());
 
 export const piProviders = { gemini: "google", openai: "openai" } as const;
 

@@ -1,3 +1,8 @@
 # Pi credentials and transcripts must never enter a tracked skill directory.
 .pi/*
 !.pi/skills/
+
+# Per-developer Cloudflare resources and local secrets
+.wrangler/
+.dev.vars*
+wrangler.local.jsonc

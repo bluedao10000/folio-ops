@@ -1,7 +1,7 @@
 import { demoPoster, demoPosterCss } from "./demo-poster";
 import sharp from "sharp";
 import { launchBrowser } from "../browser";
-import type { Hooks, Provider } from "../../contracts/ops-types";
+import type { Hooks, Provider, VisualStyle } from "../../contracts/ops-types";
 import { apiKey, boundedJson, imageModel, isDemo, OpsError, upstreamSignal } from "./config";
 import { record, records, shortText } from "./validation";
 
@@ -10,9 +10,12 @@ const size = { width: 1080, height: 1440 };
 
 type PictureOptions = {
   provider: Provider;
+  model?: string;
   prompt: string;
   images: Uint8Array[];
   workSlug?: string;
+  visualStyle?: VisualStyle;
+  sourceStyle?: VisualStyle;
   signal: AbortSignal;
 };
 
@@ -65,33 +68,34 @@ function isImageMime(value: unknown): boolean {
   return typeof value === "string" && /^image\/[^\s/]+$/i.test(value);
 }
 
-async function geminiPicture({ prompt, images, signal }: PictureOptions, key: string) {
+async function geminiPicture({ model, prompt, images, signal }: PictureOptions, key: string) {
   const payload = {
-    model: imageModel("gemini"),
-    input: [
-      ...images.map(bytes => ({ type: "image", mime_type: "image/png", data: Buffer.from(bytes).toString("base64") })),
-      { type: "text", text: prompt },
-    ],
-    response_format: { type: "image", mime_type: "image/png", aspect_ratio: "3:4", image_size: "2K" },
-    store: false,
+    contents: [{ role: "user", parts: [
+      ...images.map(bytes => ({ inlineData: { mimeType: "image/png", data: Buffer.from(bytes).toString("base64") } })),
+      { text: prompt },
+    ] }],
+    generationConfig: {
+      responseModalities: ["IMAGE"],
+      thinkingConfig: { thinkingLevel: "HIGH", includeThoughts: false },
+      imageConfig: { aspectRatio: "3:4", imageSize: "2K" },
+    },
   };
-  const { body, status } = await fetchPicture("gemini", "https://generativelanguage.googleapis.com/v1beta/interactions", {
-    headers: { "x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": "2026-05-20" },
+  const name = encodeURIComponent(model ?? imageModel("gemini"));
+  const { body, status } = await fetchPicture("gemini",
+    `https://generativelanguage.googleapis.com/v1beta/models/${name}:generateContent`, {
+    headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   }, signal);
-  if (body.status !== "completed") throw new ImageProviderFailure(status, "malformed_response");
-  const image = records(body.steps)
-    .filter(step => step.type === "model_output")
-    .flatMap(step => records(step.content))
-    .find(item => item.type === "image" && isImageMime(item.mime_type) && typeof item.data === "string");
-  const fallback = record(body.output_image);
-  const data = image?.data ?? ((fallback.mime_type === undefined || isImageMime(fallback.mime_type)) ? fallback.data : undefined);
-  return { status, bytes: decodedImage(data, status) };
+  const image = records(body.candidates)
+    .flatMap(candidate => records(record(candidate.content).parts))
+    .filter(part => part.thought !== true)
+    .map(part => record(part.inlineData))
+    .find(part => isImageMime(part.mimeType) && typeof part.data === "string");
+  return { status, bytes: decodedImage(image?.data, status) };
 }
 
-async function openAiPicture({ prompt, images, signal }: PictureOptions, key: string) {
-  const model = imageModel("openai");
-  const fields = { model, prompt, size: "1536x2048", output_format: "png", quality: "high" };
+async function openAiPicture({ model, prompt, images, signal }: PictureOptions, key: string) {
+  const fields = { model: model ?? imageModel("openai"), prompt, size: "1536x2048", output_format: "png", quality: "high" };
   const form = new FormData();
   for (const [field, value] of Object.entries(fields)) form.set(field, value);
   for (const image of images) {
@@ -120,7 +124,8 @@ export async function creativePicture(options: PictureOptions) {
     signal.throwIfAborted();
     const image = sharp(bytes, { limitInputPixels: 24_000_000 });
     const meta = await image.metadata();
-    if (!meta.width || !meta.height || Math.abs(meta.width / meta.height - 0.75) > 0.04) {
+    // Permit small alignment differences in native image dimensions, never a different poster format.
+    if (!meta.width || !meta.height || Math.abs(meta.width / meta.height - 0.75) > 0.0075) {
       throw new Error("Unexpected image aspect ratio");
     }
     const png = await image.png().toBuffer();
@@ -153,7 +158,7 @@ async function screenshot(markup: string, css: string, signal: AbortSignal): Pro
     await page.route("**/*", route => route.abort());
     await page.setContent(`<!doctype html>
       <html lang="zh-CN"><head><meta charset="utf-8">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
       <style>
         *{box-sizing:border-box} html,body{width:1080px;height:1440px;margin:0;overflow:hidden}
         body{font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif}
@@ -207,16 +212,55 @@ export function renderChat(hooks: Hooks, question: string, answer: string, signa
   `, signal);
 }
 
-async function demoPicture({ prompt, images, workSlug, signal }: PictureOptions) {
-  const source = images[0];
+const demoComposition: Record<VisualStyle, string> = {
+  diagonal_split: "",
+  micro_expression: `
+    main svg{transform:scale(1.7);transform-origin:42% 44%}
+    main::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 42% 45%,transparent 25%,#160d18b8 84%);pointer-events:none;z-index:-1}
+    main{isolation:isolate}main svg{z-index:-2}
+    main h1{top:auto;bottom:152px;left:65px;font-size:116px;transform:none}
+    main strong{bottom:370px;left:auto;right:45px;font-size:56px}
+    main article{bottom:110px}main article h1{font-size:88px}
+  `,
+  contrast_comic: `
+    main svg{transform:scale(.96);transform-origin:center}
+    main::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(0deg,#15387588 0 44%,#fff3ca 44% 45%,#ff7b2620 45%);mix-blend-mode:hard-light}
+    main header,main h1,main strong,main article{z-index:1}main h1{transform:none}
+  `,
+  clue_board: `
+    main svg{transform:scale(.77) rotate(-7deg);border:12px solid #f5d6a1;box-shadow:0 18px 68px #1b101a}
+    main{background:#552831}
+    main::after{content:"";position:absolute;inset:0;pointer-events:none;background:
+      linear-gradient(25deg,transparent 39%,#e5484d 39.2% 39.6%,transparent 39.8%),
+      linear-gradient(145deg,transparent 55%,#e5484d 55.2% 55.6%,transparent 55.8%)}
+    main header,main h1,main strong,main article{z-index:1}
+    main h1{left:94px;top:180px;font-size:113px}
+    main strong{left:auto;right:46px;bottom:124px;border-radius:4px;transform:rotate(5deg);font-size:67px}
+  `,
+};
+
+async function demoPicture({ provider, prompt, images, workSlug, visualStyle = "diagonal_split", sourceStyle, signal }: PictureOptions) {
+  const source = sourceStyle ? images[0] : undefined;
   // Only the offline fixtures use these locally typeset headlines and alternate palettes.
-  const enlarge = source && /标题.{0,8}(?:大|放大)/u.test(prompt);
+  const instruction = prompt.split("\n")[0];
+  const enlarge = /(?:放大.{0,6}标题|标题.{0,8}(?:大|放大))/u.test(instruction);
+  const expression = /微表情|嫌弃|夸张.{0,8}表情/u.test(instruction);
+  const domain = /域名|codeiy\.com/u.test(instruction);
+  const warm = /暖|宫灯|夕照/u.test(instruction);
+  const cool = /冷|蓝|夜色/u.test(instruction);
   const palette = prompt.startsWith("青蓝逆光") ? "main{filter:hue-rotate(175deg)}" :
-    prompt.startsWith("金紫撞色") ? "main{filter:hue-rotate(-60deg) saturate(1.2)}" : "";
-  if ((!source || enlarge) && workSlug === "cowboy-bebop-tv") {
+    prompt.startsWith("金紫撞色") ? "main{filter:hue-rotate(-60deg) saturate(1.2)}" :
+      source && warm ? "main{filter:sepia(.25) saturate(1.35) brightness(1.14)}" :
+        source && cool ? "main{filter:hue-rotate(160deg) saturate(.8)}" :
+          provider === "openai" ? "main{filter:hue-rotate(-12deg) saturate(1.13)}" : "";
+  const frame = demoComposition[visualStyle];
+  const domainLine = domain ? '<aside>Folio 时光 · codeiy.com</aside>' : "";
+  const domainCss = "aside{position:absolute;bottom:36px;right:50px;z-index:2;color:#fff3cd;font-size:26px;font-weight:700;text-shadow:2px 2px #1e1720}";
+  const localTypesetting = !source || enlarge || warm || expression || domain || sourceStyle !== visualStyle;
+  if (localTypesetting && workSlug === "cowboy-bebop-tv") {
     return screenshot(`
       <main><header>FOLIO 时光 <span>演示样张</span></header><article><p>星际牛仔 · 第 1 集</p>
-      <h1>两个人进门<br>一双眼睛找退路</h1><small>她在看出口，他在看买家。</small></article></main>`, `
+      <h1>两个人进门<br>一双眼睛找退路</h1><small>她在看出口，他在看买家。</small></article>${domainLine}</main>`, `
         body{background:#211521;color:#fce7c2}main{height:100%;position:relative;isolation:isolate;padding:74px 71px;background:
         repeating-linear-gradient(142deg,transparent 0,transparent 62px,#ffa5450d 64px,#ffa5450d 65px),
         radial-gradient(ellipse at 73% 42%,#f3a15c 0 15%,#a63f38 25%,#522b42 46%,#211521 69%)}
@@ -228,18 +272,18 @@ async function demoPicture({ prompt, images, workSlug, signal }: PictureOptions)
         p{font-size:32px;letter-spacing:4px;color:#ffa776;margin:0 0 14px}
         h1{font:800 103px/1.12 "Noto Serif CJK SC","Songti SC",serif;margin:0 0 36px;letter-spacing:0}
         small{display:inline-block;border-top:8px solid #e5484d;padding-top:22px;font-size:35px}
-        ${palette}${enlarge ? "h1{font-size:125px}" : ""}
+        ${palette}${frame}${domainCss}
+        ${enlarge ? "main article h1{font-size:125px;text-decoration:underline #E5484D .1em}" : ""}
+        ${expression ? "main::before{transform:rotate(-31deg) scale(1.24)}" : ""}
     `, signal);
   }
-  if (!source || (enlarge && workSlug === "kusuriya-s3-2026")) {
-    const headline = enlarge ? "h1{font-size:166px;left:33px;letter-spacing:0}" : "";
-    return screenshot(demoPoster, demoPosterCss + palette + headline, signal);
+  if (localTypesetting) {
+    const headline = enlarge ? "main h1{font-size:166px;left:33px;letter-spacing:0;text-decoration:underline #E5484D .1em}" : "";
+    const faces = expression ? "main svg{transform:scale(1.2) rotate(4deg);transform-origin:73% 59%}main strong{transform:scale(1.15) rotate(-17deg)}" : "";
+    const markup = demoPoster.replace("</main>", `${domainLine}</main>`);
+    return screenshot(markup, demoPosterCss + palette + frame + headline + faces + domainCss, signal);
   }
-  const cool = /冷|蓝|夜色/u.test(prompt);
-  const warm = /暖|金|夕照/u.test(prompt);
-  const picture = sharp(source, { limitInputPixels: 24_000_000 }).resize(size.width, size.height)
-    .modulate({ hue: cool ? 344 : warm ? 19 : 8, saturation: cool ? 0.68 : 1.16, brightness: 0.94 });
-  const output = await picture.png().toBuffer();
-  signal.throwIfAborted();
-  return output;
+  const image = Buffer.from(source).toString("base64");
+  return screenshot(`<main><img src="data:image/png;base64,${image}" alt=""></main>`,
+    `main,img{width:100%;height:100%}img{object-fit:cover}img{filter:${cool ? "hue-rotate(160deg) saturate(.8)" : "saturate(1.16) brightness(.94)"}}`, signal);
 }
