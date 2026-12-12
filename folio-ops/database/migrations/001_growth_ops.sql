@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS growth.assets (
   CHECK (CASE WHEN slot='social_copy' THEN copy_title IS NOT NULL AND copy_body IS NOT NULL
               ELSE media_url IS NOT NULL END)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS assets_scan_id ON growth.assets(scan_id) WHERE scan_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS assets_scan_queue ON growth.assets(copyright_status,scan_started_at,created_at)
   WHERE slot<>'social_copy';
 

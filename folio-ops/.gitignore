@@ -1,0 +1,3 @@
+# Pi credentials and transcripts must never enter a tracked skill directory.
+.pi/*
+!.pi/skills/

@@ -41,7 +41,7 @@ export interface Pack extends EpisodeRef {
   assets: Asset[]; link: PackLink; license: License;
 }
 export interface Brief {
-  episodes: Episode[]; packs: Pack[]; demo: boolean; warning?: string;
+  episodes: Episode[]; packs: Pack[]; demo: boolean; warning?: string; newReleases?: EpisodeRef[];
   models: Record<Provider, string>;
 }
 export interface PackFilters {

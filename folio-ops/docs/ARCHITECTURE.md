@@ -14,7 +14,7 @@
 
 对照 [player 4adf2cd](https://github.com/bluedao10000/player/tree/4adf2cdb339bb349810efb2919d0055c92898a69)。目标仓库原无设计稿或检查脚本，已按用户随附 HTML 和 Markdown 对齐，沿用 folio-player/tools/check_public_repository.py 到根目录。
 
-1. 从 CONTENT_API_URL 读取 GET /api/v1/knowledge/weekly-updates?region=cn 的 items 和 /api/v1/knowledge/worlds/{work}/chapters/{chapter}。按需使用 CONTENT_ROLEPLAY_TOKEN 获取 /api/v1/knowledge/worlds/{work}/episodes/{chapter}/roleplay。仅将公开钩子、场景 ID、角色名与问题传给前端。周更按播出时间，非采集时间。无数据应显示空态。
+1. 从 CONTENT_API_URL 读取 GET /api/v1/knowledge/weekly-updates?region=cn 的 items 和 /api/v1/knowledge/worlds/{work}/chapters/{chapter}。按需使用 CONTENT_ROLEPLAY_TOKEN 获取 /api/v1/knowledge/worlds/{work}/episodes/{chapter}/roleplay。仅将公开钩子、场景 ID、角色名与问题传给前端。周更按播出时间。Brief.newReleases 为集成期增加的兼容可选字段，表示当天首次入库发布、仍已上线且可推的剧集。无数据应显示空态。
 2. 共享角色能力由 folio-agent/go/roleplay 提供。已存在的试演入口是 knowledge-content preview WORK CHAPTER SCENE，stdin 为 {"turns":[{"action":"speak","text":"…"}]}，取 session.state.turns[0].answer。可通过配置的本机二进制 KNOWLEDGE_CONTENT_BIN 或专用 FOLIO_PREVIEW_URL 服务桥接。禁止使用读者真实身份，禁止将 /internal/growth 排练统计误作角色 API。
 3. PLAYER_ORIGIN 下 /work/{workSlug}?explore=1&chapter=…&prompt=…&utm_source=…&utm_campaign=…&utm_content={packId}。用 URLSearchParams 一次编码，问题上限 600。该地址打开预填探索框，独立的角色页使用另一套入口。国内站当前 analytics/events.ts 只识别 first-readers 批次且未采集 utm_content。接入前不能声称存在单包线上统计。新增按 utmContent 上报的幂等累计快照协议，接收端拒绝旧数据，汇总不含个人字段。复盘用开聊人数/点击，分母零显示空值，昨日取上海自然日发布的包。
 4. 只用当集情节、人物反差和未决问题吸引读者。图 1 鼓励角色神态、服饰、斜切、手写大字和朱红重点。小红书首图不印域名。图片生成后再分别检查，文本资产不参与图片审查。
