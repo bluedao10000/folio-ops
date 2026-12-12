@@ -23,9 +23,16 @@ export function isToolName(name: string): name is ToolName {
 
 function modelResult(output: ToolOutputs[ToolName]) {
   if ("kind" in output && (output.kind === "records" || output.kind === "insights")) {
-    const { packs, ...rest } = output;
+    const { packs } = output;
+    const licenses = output.kind === "records" ? output.licenses ?? [] : undefined;
     return {
-      ...rest, count: packs.length,
+      kind: output.kind, count: packs.length,
+      ...(output.kind === "insights" && { recommendation: output.recommendation }),
+      ...(licenses && {
+        licenseCount: licenses.length,
+        licenses: licenses.slice(0, 20).map(({ workSlug, workTitle, licenseStatus, version, validUntil, authorizedEdition }) =>
+          ({ workSlug, workTitle, licenseStatus, version, validUntil, authorizedEdition })),
+      }),
       packs: packs.slice(0, 20).map(({ id, title, workSlug, status, license, link }) => ({
         id, title, workSlug, status, licenseStatus: license.licenseStatus, channel: link.channel,
         clicks: link.clicks, guestTurn1Users: link.guestTurn1Users, guestTurn2Users: link.guestTurn2Users,
@@ -75,7 +82,7 @@ export const folioOpsExtension = (turn: CampaignTurn): ExtensionFactory => pi =>
     "从 Folio 当集公开投影读取人物、剧情钩子、冲突、开场问题。用真实的作品和章节标识。",
     (input, signal) => turn.getHooks(input, signal)));
   pi.registerTool(businessTool(turn, "generate_creative_meme",
-    "按编辑本轮已选生态生成 3:4 海报。提供完整画面提示词。referenceImages 只能填写当前载入图文包的封面资产 UUID。",
+    "按编辑本轮已选生态生成 3:4 海报。先读取剧情，提供完整画面提示词，再调用 render_slide2_chat 保存可查看草稿。referenceImages 只能填写当前载入图文包的封面资产 UUID。",
     (input, signal) => turn.generate(input, signal)));
   pi.registerTool(businessTool(turn, "edit_creative_meme",
     "使用编辑本轮已选生态编辑当前图文包的封面图片，并保存为派生草稿。assetId 必须是当前包图 1 的 UUID。",

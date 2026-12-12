@@ -55,8 +55,11 @@ async function exercise(page: Page) {
   }
   async function send(text: string) {
     await get("prompt-input").fill(text);
+    return chatAction(() => get("prompt-send").click());
+  }
+  async function chatAction(trigger: () => Promise<void>) {
     const response = page.waitForResponse(r => r.url() === origin + "/api/chat");
-    await get("prompt-send").click();
+    await trigger();
     const output = await response;
     assert.equal(output.status(), 200);
     assert.match(output.headers()["content-type"], /^text\/event-stream/);
@@ -84,21 +87,44 @@ async function exercise(page: Page) {
   const before = await readBrief();
   assert(before.demo && before.episodes.length > 0);
   assert.match(await page.locator(".ops-brief-funnel").innerText(), /118/);
+  assert.match(await get("provider-openai").innerText(), /OpenAI · GPT-Image 2/);
+  assert.match(await get("provider-gemini").innerText(), /Gemini · Nano Banana 3/);
   await capture("morning");
   await get("theme-toggle").click();
   assert(await page.locator("html.dark").count());
   await capture("morning-dark");
   await get("theme-toggle").click();
+  // A work on the weekly schedule can be licensed before the first creative exists.
+  const work = "kusuriya-s3-2026";
+  assert(!before.packs.some(p => p.workSlug === work));
+  await get("mode-assets").click();
+  const preflight = await send("/assets 将药屋少女的呢喃的授权更新为洽谈中，工单号 LG-2026-018");
+  assert(preflight.some(e => e.type === "artifact" && e.artifact.kind === "diff_preview"
+    && e.artifact.rows.some(row => row.id === work && row.version === 0)));
+  assert(!(await readBrief()).licenses.some(l => l.workSlug === work));
+  await capture("license-preview");
+  await confirm();
+  const licenseOnly = get("license-row-" + work);
+  await licenseOnly.waitFor();
+  assert.match(await licenseOnly.innerText(), /LG-2026-018/);
+  const approved = await readBrief();
+  assert(!approved.packs.some(p => p.workSlug === work));
+  assert.equal(approved.licenses.find(l => l.workSlug === work)?.version, 1);
+  await capture("license-only");
+  await get("mode-morning").click();
   await get("prompt-input").fill("@");
   await page.getByRole("option", { name: /猫猫/ }).first().click();
   await get("provider-openai").click();
-  const created = await send("/pack 做一套西都夜宴的小红书双图包");
+  const created = await send("画一张夜宴海报，提升开聊转化率");
+  assert(created.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
   const session = created.find(e => e.type === "session");
   assert.equal(session?.provider, "openai");
   await get("pack-canvas").waitFor();
   const [pack] = (await readBrief()).packs;
   assert.equal(pack.status, "DRAFT");
   assert.equal(pack.selectedProvider, "openai");
+  assert.equal(pack.license.legalTicketNo, "LG-2026-018");
+  assert.equal(pack.license.licenseStatus, "NEGOTIATING");
   assert.equal(pack.piSessionId, session?.sessionId);
   const link = new URL(pack.link.targetUrl);
   assert.equal(link.pathname, "/work/" + pack.workSlug);
@@ -131,7 +157,7 @@ async function exercise(page: Page) {
   await get("mode-assets").click();
   await get("records-table").waitFor();
   await get("provider-gemini").click();
-  const proposed = await send("/assets 将药屋少女的呢喃的发行方授权更新为洽谈中，工单号 LG-2026-019");
+  const proposed = await send("/assets 将药屋少女的呢喃的发行方授权更新为合同签署中，工单号 LG-2026-019");
   const second = proposed.find(e => e.type === "session");
   assert.equal(second?.provider, "gemini");
   assert.equal(second?.sessionId, session?.sessionId);
@@ -141,7 +167,7 @@ async function exercise(page: Page) {
   await confirm();
   const updated = (await readBrief()).packs[0];
   assert.equal(updated.license.version, 2);
-  assert.equal(updated.license.licenseStatus, "NEGOTIATING");
+  assert.equal(updated.license.licenseStatus, "CONTRACTING");
   const row = { utmContent: pack.id, syncedAt: new Date().toISOString(), clicks: 120, guestTurn1Users: 72, guestTurn2Users: 48, registeredUsers: 12 };
   const metrics = await fetch(origin + "/api/metrics", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.METRICS_TOKEN },
@@ -162,9 +188,7 @@ async function exercise(page: Page) {
     selection.removeAllRanges();
     selection.addRange(range);
   });
-  const polish = page.waitForResponse(r => r.url() === origin + "/api/chat");
-  await page.getByRole("button", { name: "润色所选文案" }).click();
-  assert.equal((await polish).status(), 200);
+  await chatAction(() => page.getByRole("button", { name: "润色所选文案" }).click());
   await get("confirm-preview").waitFor();
   await get("prompt-send").waitFor();
   const latest = (await readBrief()).packs;
@@ -173,10 +197,49 @@ async function exercise(page: Page) {
   assert.notEqual(latest[0].assets.find(a => a.slot === "social_copy")?.copyBody,
     pack.assets.find(a => a.slot === "social_copy")?.copyBody);
   assert.equal(latest.find(p => p.id === pack.id)?.status, "APPROVED");
+  async function cover(pack: Brief["packs"][number]) {
+    const path = pack.assets.find(asset => asset.slot === "slide_1_meme")?.mediaUrl;
+    assert(path);
+    const response = await page.request.get(origin + path);
+    assert.equal(response.status(), 200);
+    return response.body();
+  }
+  const edited = await send("把标题字改大一点");
+  assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
+  let source = (await readBrief()).packs[0];
+  assert.notEqual(source.id, latest[0].id);
+  assert(!(await cover(source)).equals(await cover(latest[0])));
+  for (const provider of ["openai", "gemini"] as const) {
+    const rerun = await chatAction(() => get("regenerate-" + provider).click());
+    assert(rerun.some(e => e.type === "session" && e.provider === provider && e.sessionId === pack.piSessionId));
+    assert(rerun.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
+    const { packs } = await readBrief();
+    const next = packs[0];
+    assert.equal(next.selectedProvider, provider);
+    assert.equal(next.status, "DRAFT");
+    assert.equal(next.link.utmContent, next.id);
+    assert.notEqual(next.id, source.id);
+    assert(!(await cover(next)).equals(await cover(source)), "a regenerated cover should be a new visual variant");
+    assert.equal(next.link.channel, source.link.channel);
+    assert.equal(next.workSlug, source.workSlug);
+    assert.equal(next.chapterSlug, source.chapterSlug);
+    assert.equal(next.characterSlug, source.characterSlug);
+    assert.equal(next.hookPrompt, source.hookPrompt);
+    assert.deepEqual(packs.find(p => p.id === source.id), source);
+    assert.equal(await get("provider-" + provider).getAttribute("aria-pressed"), "true");
+    source = next;
+  }
   await page.setViewportSize({ width: 390, height: 844 });
+  async function checkModelLabels() {
+    const labels = page.locator(".ops-model-label:visible");
+    assert.equal(await labels.count(), 2);
+    assert(await labels.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1)));
+  }
+  await checkModelLabels();
   await capture("mobile-studio");
   await page.getByRole("button", { name: "画布", exact: true }).click();
   await get("slide-2").waitFor();
+  await checkModelLabels();
   await capture("mobile-canvas");
   await get("mode-insights").click();
   await capture("mobile-insights");
@@ -191,6 +254,12 @@ async function exercise(page: Page) {
   await page.getByRole("button", { name: "返回矩阵", exact: true }).click();
   await get("mode-morning").click();
   await capture("mobile");
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await get("mode-studio").click();
+  await send("查星际牛仔的授权");
+  await get("records-table").waitFor();
+  assert.match(await get("records-table").innerText(), /星际牛仔/);
+  assert.doesNotMatch(await get("records-table").innerText(), /药屋/);
   assert.deepEqual(errors, []);
 }
 

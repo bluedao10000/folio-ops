@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { providers, type Asset, type CopyrightStatus, type Pack, type PackFilters } from "../../contracts/ops-types";
+import { providers, type Asset, type CopyrightStatus, type License, type Pack, type PackFilters } from "../../contracts/ops-types";
 import { mediaObjectId, objects } from "./objects";
 import { inTransaction, pool, requireDatabase, type Database } from "./postgres";
 import { channels, httpUrl, OpsError, packFilters, parseOps, slug, text, uuid } from "./validation";
@@ -19,11 +19,20 @@ type AssetRow = {
   copyright_mock: boolean;
 };
 
-type PackRow = {
-  id: string;
-  title: string;
+type LicenseRow = {
   work_slug: string;
   work_title: string;
+  license_status: License["licenseStatus"];
+  license_version: number;
+  licensor_name: string | null;
+  legal_ticket_no: string | null;
+  authorized_edition: string | null;
+  valid_until: Date | null;
+};
+
+type PackRow = LicenseRow & {
+  id: string;
+  title: string;
   chapter_slug: string;
   episode: number;
   character_slug: string;
@@ -47,12 +56,6 @@ type PackRow = {
   guest_turn2_users: number;
   registered_users: number;
   synced_at: Date | null;
-  license_status: Pack["license"]["licenseStatus"];
-  license_version: number;
-  licensor_name: string | null;
-  legal_ticket_no: string | null;
-  authorized_edition: string | null;
-  valid_until: Date | null;
 };
 
 function assetFromRow(row: AssetRow): Asset {
@@ -72,6 +75,19 @@ function assetFromRow(row: AssetRow): Asset {
       report: row.copyright_report ?? undefined,
       mock: row.copyright_mock,
     },
+  };
+}
+
+function licenseFromRow(row: LicenseRow): License {
+  return {
+    workSlug: row.work_slug,
+    workTitle: row.work_title,
+    licenseStatus: row.license_status,
+    version: row.license_version,
+    licensorName: row.licensor_name ?? undefined,
+    legalTicketNo: row.legal_ticket_no ?? undefined,
+    authorizedEdition: row.authorized_edition ?? undefined,
+    validUntil: row.valid_until?.toISOString(),
   };
 }
 
@@ -106,29 +122,14 @@ function packFromRow(row: PackRow): Pack {
       registeredUsers: row.registered_users,
       syncedAt: row.synced_at?.toISOString(),
     },
-    license: {
-      workSlug: row.work_slug,
-      workTitle: row.work_title,
-      licenseStatus: row.license_status,
-      version: row.license_version,
-      licensorName: row.licensor_name ?? undefined,
-      legalTicketNo: row.legal_ticket_no ?? undefined,
-      authorizedEdition: row.authorized_edition ?? undefined,
-      validUntil: row.valid_until?.toISOString(),
-    },
+    license: licenseFromRow(row),
   };
 }
 
-export async function listPacks(filters: PackFilters = {}, database: Database = pool): Promise<Pack[]> {
-  requireDatabase();
-  const filter = parseOps(packFilters, filters);
-  const values: unknown[] = [];
-  const bind = (value: unknown) => `$${values.push(value)}`;
+function packPredicates(filter: PackFilters, bind: (value: unknown) => string): string[] {
   const where: string[] = [];
   if (filter.packIds) where.push(`p.id = ANY(${bind(filter.packIds)}::uuid[])`);
-  if (filter.workSlug) where.push(`p.work_slug = ${bind(filter.workSlug)}`);
   if (filter.status) where.push(`p.status = ${bind(filter.status)}`);
-  if (filter.licenseStatus) where.push(`w.license_status = ${bind(filter.licenseStatus)}`);
   if (filter.channel) where.push(`l.channel = ${bind(filter.channel)}`);
   if (filter.copyrightStatus) {
     where.push(`EXISTS (SELECT 1 FROM growth.assets AS a
@@ -141,6 +142,17 @@ export async function listPacks(filters: PackFilters = {}, database: Database = 
     where.push(`strpos(lower(concat_ws(' ', p.title, p.work_slug, w.work_title,
       p.chapter_slug, p.character_name, p.hook_prompt)), lower(${bind(filter.search)})) > 0`);
   }
+  return where;
+}
+
+export async function listPacks(filters: PackFilters = {}, database: Database = pool): Promise<Pack[]> {
+  requireDatabase();
+  const filter = parseOps(packFilters, filters);
+  const values: unknown[] = [];
+  const bind = (value: unknown) => `$${values.push(value)}`;
+  const where = packPredicates(filter, bind);
+  if (filter.workSlug) where.push(`p.work_slug = ${bind(filter.workSlug)}`);
+  if (filter.licenseStatus) where.push(`w.license_status = ${bind(filter.licenseStatus)}`);
   const result = await database.query<PackRow>(`
     SELECT p.*, w.work_title, w.license_status, w.version AS license_version,
       w.licensor_name, w.legal_ticket_no, w.authorized_edition, w.valid_until,
@@ -157,6 +169,52 @@ export async function listPacks(filters: PackFilters = {}, database: Database = 
     ORDER BY p.created_at DESC, p.id
   `, values);
   return result.rows.map(packFromRow);
+}
+
+async function queryLicenses(filters: PackFilters, includePackIds: boolean) {
+  requireDatabase();
+  const filter = parseOps(packFilters, filters);
+  const values: unknown[] = [];
+  const bind = (value: unknown) => `$${values.push(value)}`;
+  const where: string[] = [];
+  if (filter.workSlug) where.push(`w.work_slug = ${bind(filter.workSlug)}`);
+  if (filter.licenseStatus) where.push(`w.license_status = ${bind(filter.licenseStatus)}`);
+  const packWhere = packPredicates(filter, bind);
+  const matchingPacks = `
+    SELECT p.id FROM growth.packs AS p
+    JOIN growth.pack_links AS l ON l.pack_id = p.id
+    WHERE ${["p.work_slug = w.work_slug", ...packWhere].join(" AND ")}
+  `;
+  if (packWhere.length) {
+    const matchesPack = includePackIds ? "cardinality(m.pack_ids) > 0" : `EXISTS (${matchingPacks})`;
+    // A search on its own also matches works that have no packs. Other pack filters must match the same pack.
+    if (filter.search && packWhere.length === 1) {
+      where.push(`(strpos(lower(concat_ws(' ', w.work_slug, w.work_title)), lower(${bind(filter.search)})) > 0
+        OR ${matchesPack})`);
+    } else {
+      where.push(matchesPack);
+    }
+  }
+
+  return pool.query<LicenseRow & { pack_ids?: string[] }>(`
+    SELECT w.work_slug, w.work_title, w.license_status, w.version AS license_version,
+      w.licensor_name, w.legal_ticket_no, w.authorized_edition, w.valid_until
+      ${includePackIds ? ", m.pack_ids" : ""}
+    FROM growth.work_licenses AS w
+    ${includePackIds ? `CROSS JOIN LATERAL (SELECT ARRAY(${matchingPacks}) AS pack_ids) AS m` : ""}
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ORDER BY w.work_slug
+  `, values);
+}
+
+export async function listLicenses(filters: PackFilters = {}): Promise<License[]> {
+  const result = await queryLicenses(filters, false);
+  return result.rows.map(licenseFromRow);
+}
+
+export async function listLicenseTargets(filters: PackFilters) {
+  const result = await queryLicenses(filters, true);
+  return result.rows.map((row) => ({ license: licenseFromRow(row), packIds: row.pack_ids ?? [] }));
 }
 
 export async function getPack(id: string): Promise<Pack | null> {

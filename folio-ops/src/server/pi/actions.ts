@@ -1,11 +1,11 @@
-import type { ChatRequest, Pack, PackFilters, Patch } from "../../contracts/ops-types";
+import type { ChatRequest, Episode, Pack, PackFilters, Patch } from "../../contracts/ops-types";
 import { httpUrl, OpsError } from "./config";
 import { uuid } from "./validation";
 
 export type Action = "pack" | "edit" | "polish" | "records" | "insights" | "publish" | "chat";
 
 export function operation(request: ChatRequest): { action: Action; instruction: string } {
-  const { message, selection, packId, mode } = request;
+  const { message, selection } = request;
   const match = /^\/(pack|edit|assets|funnel|publish)(?:\s+|$)/u.exec(message);
   const instruction = match ? message.slice(match[0].length).trim() : message;
   switch (match?.[1]) {
@@ -16,15 +16,11 @@ export function operation(request: ChatRequest): { action: Action; instruction: 
     case "publish": return { action: "publish", instruction };
   }
   if (selection) return { action: "polish", instruction };
-  if (/标记.{0,10}已发布|登记.{0,10}已发布/u.test(message)) return { action: "publish", instruction };
-  if (packId && /改图|修图|调色|改.{0,8}(封面|海报|图\s*[一1])|图\s*[一1].{0,10}(改|换|调|加|删)|(?:把|将).{0,12}(画面|海报|封面).{0,10}(调|改)/u.test(message)) {
-    return { action: "edit", instruction };
+  if (request.mode !== "studio" && /标记.{0,10}已发布|登记.{0,10}已发布/u.test(instruction)) {
+    return { action: "publish", instruction };
   }
-  if (/(?:做|生成|制作|出).{0,28}(?:双图|投递包|宣传包|图文包)/u.test(message)) return { action: "pack", instruction };
-  if (mode === "assets" || /台账|查.{0,8}授权|资产列表|批量|授权.{0,8}(改|设|更新)|将.{0,24}(授权|法务).{0,8}(改|设|更新)/u.test(message)) {
-    return { action: "records", instruction };
-  }
-  if (mode === "insights" || /复盘|漏斗|转化率/u.test(message)) return { action: "insights", instruction };
+  if (request.mode === "assets") return { action: "records", instruction };
+  if (request.mode === "insights") return { action: "insights", instruction };
   return { action: "chat", instruction };
 }
 
@@ -64,18 +60,20 @@ function licenseStatus(text: string) {
   return statusRules.find(([, pattern]) => pattern.test(text))?.[0];
 }
 
-export function demoLedger(instruction: string, source?: Pack) {
+export function demoLedger(instruction: string, works: Pick<Episode, "workSlug" | "workTitle">[], source?: Pack) {
   const filters: PackFilters = {};
   const text = instruction.trim();
   const explicitId = text.split(/[\s,，]+/).find(part => uuid.safeParse(part).success);
-  if (source || explicitId) filters.packIds = [source?.id ?? explicitId!];
   const target = text.match(/(?:改为|设为|标为|更新为|推进到|调整为|切换为|改成|设成)\s*(.+)/u);
   const scope = target ? text.slice(0, target.index) : text;
   const status = licenseStatus(scope);
   if (status) filters.licenseStatus = status;
-  const work = /星际牛仔|cowboy-bebop-tv/i.test(scope) ? "cowboy-bebop-tv"
-    : /药屋|西都夜宴|kusuriya-s3-2026/i.test(scope) ? "kusuriya-s3-2026" : undefined;
+  const namedWork = works.find(work => scope.includes(work.workSlug) || scope.includes(work.workTitle));
+  const work = namedWork?.workSlug ?? (/星际牛仔|cowboy-bebop-tv/i.test(scope) ? "cowboy-bebop-tv"
+    : /药屋|西都夜宴|kusuriya-s3-2026/i.test(scope) ? "kusuriya-s3-2026" : undefined);
   if (work) filters.workSlug = work;
+  if (explicitId) filters.packIds = [explicitId];
+  else if (source && !work && !/全部|所有|批量/u.test(scope)) filters.packIds = [source.id];
 
   if (/小红书|xiaohongshu/i.test(scope)) filters.channel = "xiaohongshu";
   if (/哔哩哔哩|B站|bilibili/i.test(scope)) filters.channel = "bilibili";

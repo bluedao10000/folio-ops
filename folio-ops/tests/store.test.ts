@@ -175,6 +175,146 @@ test("deduplicates works, increments authorization history, and rejects wrong-se
   assert.equal((await db.store.get(first.id))?.license.licenseStatus, "LICENSED_ORGANIC");
 });
 
+test("lists and updates persisted authorizations for works without packs", async () => {
+  await db.pool.query(`
+    INSERT INTO growth.work_licenses (work_slug, work_title, license_status)
+    VALUES ('standalone-work', 'Archive 夜航', 'NEGOTIATING')
+  `);
+  const filter = { search: "ARCHIVE 夜航", licenseStatus: "NEGOTIATING" } as const;
+  const [original] = await db.store.listLicenses(filter);
+  assert.equal(original.workSlug, "standalone-work");
+  assert.equal(original.version, 1);
+  assert.deepEqual(await db.store.listLicenses({ search: "STANDALONE-WORK" }), [original]);
+  assert.deepEqual(await db.store.listLicenses({ ...filter, licenseStatus: "UNCONTACTED" }), []);
+  assert.deepEqual(await db.store.listLicenses({ packIds: [] }), []);
+  assert.deepEqual(await db.store.listLicenses({ ...filter, channel: "community" }), []);
+
+  const plan = await db.store.preview(session, filter, { kind: "license", licenseStatus: "CONTRACTING" });
+  assert.equal(plan.rows.length, 1);
+  assert.equal(plan.rows[0].id, original.workSlug);
+  assert.equal(plan.rows[0].version, 1);
+  assert.equal(plan.rows[0].before.licenseStatus, "NEGOTIATING");
+  assert.deepEqual(await db.store.listLicenses(filter), [original]);
+  assert.deepEqual(await confirm(plan), []);
+  const [updated] = await db.store.listLicenses({ workSlug: original.workSlug });
+  assert.equal(updated.version, 2);
+  assert.equal(updated.licenseStatus, "CONTRACTING");
+});
+
+test("preserves pack filtering and requires all explicit pack IDs when targeting licenses", async () => {
+  const selected = await save("pack-work", "仅图文包标题");
+  const other = await save("pack-work");
+  await db.store.metrics([{
+    utmContent: selected.id, syncedAt: "2026-01-01T00:00:00.000Z",
+    clicks: 10, guestTurn1Users: 4, guestTurn2Users: 0, registeredUsers: 0,
+  }]);
+  await db.store.scan(other.assets[0].id);
+  const filter = { status: "DRAFT", channel: "xiaohongshu", copyrightStatus: "PASS", minRate: 0.4 } as const;
+  const change = { kind: "license", licenseStatus: "NEGOTIATING" } as const;
+  assert.deepEqual(await db.store.listLicenses(filter), []);
+  assert.deepEqual(await db.store.listLicenses({ search: selected.title }), [selected.license]);
+  const byTitle = await db.store.preview(session, { search: selected.title }, change);
+  assert.deepEqual(byTitle.rows.map(row => row.id), [selected.workSlug]);
+  assert.deepEqual(await db.store.listLicenses({ search: selected.title, packIds: [other.id] }), []);
+  await assert.rejects(() => db.store.preview(session, filter, change), hasStatus(409));
+
+  await db.store.scan(selected.assets[0].id);
+  assert.deepEqual(await db.store.listLicenses(filter), [selected.license]);
+  assert.deepEqual(await db.store.listLicenses({ ...filter, status: "APPROVED" }), []);
+  await assert.rejects(() => db.store.preview(session, { ...filter, packIds: [selected.id, other.id] }, change), hasStatus(404));
+  await assert.rejects(() => db.store.preview(session, { ...filter, packIds: [randomUUID()] }, change), hasStatus(404));
+  const plan = await db.store.preview(session, filter, change);
+  assert.deepEqual((await confirm(plan)).map((pack) => pack.id), [selected.id]);
+});
+
+test("confirms a new catalog authorization once and retains it when a draft is created later", async () => {
+  const workSlug = "kusuriya-s3-2026";
+  const workTitle = "药屋少女的呢喃 第三季";
+  const filters = { workSlug, search: "药屋少女", licenseStatus: "UNCONTACTED" } as const;
+  const change = { kind: "license", licenseStatus: "LICENSED_ORGANIC", legalTicketNo: "example-ticket" } as const;
+  const { POST: preview } = await import("../app/api/preview/route");
+  const path = "/api/preview";
+  const input = { sessionId: session, filters, patch: change };
+  assert.equal((await preview(request(path, { ...input, filters: { workSlug: "unknown-work" } }))).status, 404);
+  assert.equal((await preview(request(path, { ...input, patch: { ...change, workTitle: "伪造标题" } }))).status, 400);
+  assert.equal((await preview(request(path, { ...input, filters: { workSlug, channel: "community" } }))).status, 409);
+  assert.equal((await preview(request(path, { ...input, filters: { workSlug, packIds: [] } }))).status, 409);
+
+  const response = await preview(request(path, input));
+  assert.equal(response.status, 200);
+  const first = await response.json() as DiffPreview;
+  const racing = await db.store.preview(session, filters, { kind: "license", licenseStatus: "CONTRACTING" });
+  assert.deepEqual(first.rows.map(({ id, label, version, before }) => ({ id, label, version, status: before.licenseStatus })), [
+    { id: workSlug, label: workTitle, version: 0, status: "" },
+  ]);
+  assert.equal(racing.rows[0].version, 0);
+  assert.deepEqual(await db.store.listLicenses(), []);
+  const pendingHistory = await db.pool.query("SELECT version FROM growth.license_history WHERE work_slug = $1", [workSlug]);
+  assert.equal(pendingHistory.rowCount, 0);
+
+  const competitors = [first, racing];
+  const results = await Promise.allSettled(competitors.map(confirm));
+  const winningIndex = results.findIndex((result) => result.status === "fulfilled");
+  const failure = results.find((result) => result.status === "rejected");
+  assert(winningIndex >= 0 && failure && hasStatus(409)(failure.reason));
+  assert.deepEqual(results[winningIndex], { status: "fulfilled", value: [] });
+  const winningPatch = competitors[winningIndex].patch;
+  assert(winningPatch.kind === "license");
+  const [license] = await db.store.listLicenses();
+  assert.equal(license.workTitle, workTitle);
+  assert.equal(license.version, 1);
+  assert.equal(license.licenseStatus, winningPatch.licenseStatus);
+  assert.equal(license.legalTicketNo, winningPatch.legalTicketNo);
+  const draft = await save(workSlug);
+  assert.deepEqual(draft.license, license);
+  const history = await db.pool.query<{ version: number; status: string }>(`
+    SELECT version, snapshot->>'license_status' AS status
+    FROM growth.license_history WHERE work_slug = $1
+  `, [workSlug]);
+  assert.deepEqual(history.rows, [{ version: 1, status: license.licenseStatus }]);
+  await assert.rejects(() => confirm(competitors[winningIndex]), hasStatus(409));
+});
+
+test("rolls back a new authorization and its history if recording confirmation fails", async () => {
+  const workSlug = "cowboy-bebop-tv";
+  const plan = await db.store.preview(session, { workSlug }, { kind: "license", licenseStatus: "UNCONTACTED" });
+  assert.equal(plan.rows[0].version, 0);
+  await db.pool.query("ALTER TABLE growth.approvals ADD CONSTRAINT test_confirmation CHECK (confirmed_at IS NULL)");
+  try {
+    await assert.rejects(() => confirm(plan), { code: "23514" });
+    assert.deepEqual(await db.store.listLicenses({ workSlug }), []);
+    const history = await db.pool.query("SELECT version FROM growth.license_history WHERE work_slug = $1", [workSlug]);
+    assert.equal(history.rowCount, 0);
+  } finally {
+    await db.pool.query("ALTER TABLE growth.approvals DROP CONSTRAINT test_confirmation");
+  }
+  assert.deepEqual(await confirm(plan), []);
+  assert.equal((await db.store.listLicenses({ workSlug }))[0]?.version, 1);
+});
+
+test("uses the trusted weekly title for scheduled works without playable episodes", async (context) => {
+  const paths: string[] = [];
+  const endpoint = await localServer(context, async (request, response) => {
+    paths.push(request.url ?? "");
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      items: [{
+        work: "night-train", workName: "夜班车", chapter: "episode-1", episode: 1,
+        href: "/", airedAt: "2099-12-14T02:00:00Z", status: "scheduled",
+      }],
+    }));
+  });
+  setEnv(context, "OPS_DEMO", "0");
+  setEnv(context, "CONTENT_API_URL", endpoint);
+  const plan = await db.store.preview(session, { workSlug: "night-train" }, {
+    kind: "license", licenseStatus: "NEGOTIATING",
+  });
+  assert.equal(plan.rows[0].label, "夜班车");
+  assert.equal(plan.rows[0].version, 0);
+  assert.deepEqual(paths, ["/api/v1/knowledge/weekly-updates?region=cn"]);
+  assert.deepEqual(await confirm(plan), []);
+  assert.equal((await db.store.listLicenses({ workSlug: "night-train" }))[0]?.workTitle, "夜班车");
+});
+
 test("gates confirmation on two image receipts and separately enforces publication and archival", async (context) => {
   const draft = await save("status-work");
   const secondDraft = await save("status-work");

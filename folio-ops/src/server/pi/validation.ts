@@ -55,6 +55,7 @@ export const chatRequest = z.strictObject({
   packId: uuid.optional(),
   channel: channel.optional(),
   selection: z.string().min(1).max(6000).refine(value => value.trim().length > 0).optional(),
+  regenerate: z.boolean().optional(),
 });
 
 export const toolInputs = {

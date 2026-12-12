@@ -42,7 +42,8 @@ export interface Pack extends EpisodeRef {
 }
 export interface Brief {
   episodes: Episode[]; packs: Pack[]; demo: boolean; warning?: string; newReleases?: EpisodeRef[];
-  models: Record<Provider, string>;
+  models: Record<Provider, string>; imageModels: Record<Provider, string>;
+  licenses: License[];
 }
 export interface PackFilters {
   packIds?: string[]; workSlug?: string; status?: PackStatus; licenseStatus?: LicenseStatus;
@@ -59,11 +60,13 @@ export interface DiffPreview {
   kind: "diff_preview"; id: string; sessionId: string; patch: Patch; rows: DiffRow[]; expiresAt: string;
 }
 export type Artifact = {kind:"pack"; pack: Pack} | DiffPreview
-  | {kind:"records"; packs: Pack[]} | {kind:"hooks"; hooks: Hooks}
+  | {kind:"records"; packs: Pack[]; licenses?: License[]} | {kind:"hooks"; hooks: Hooks}
   | {kind:"insights"; packs: Pack[]; recommendation: string};
 export interface ChatRequest {
   sessionId?: string; provider: Provider; message: string; mode: Mode;
   episode?: Episode; packId?: string; channel?: Channel; selection?: string;
+  /** Explicit /pack on an existing source with the same episode, character, hook and channel. */
+  regenerate?: boolean;
 }
 export interface ChatMessage {role: "user"|"assistant"; text: string; artifacts?: Artifact[]}
 export type OpsEvent =
@@ -100,6 +103,7 @@ export interface ObjectStore {
 }
 export interface OpsStore {
   list(filters?:PackFilters):Promise<Pack[]>;
+  listLicenses(filters?:PackFilters):Promise<License[]>;
   get(id:string):Promise<Pack | null>;
   saveDraft(pack:Pack):Promise<Pack>;
   preview(sessionId:string, filters:PackFilters, patch:Patch):Promise<DiffPreview>;

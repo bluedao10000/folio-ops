@@ -2,15 +2,15 @@
 
 import { ArrowUp, AtSign, NavArrowDown, Square, Xmark } from "iconoir-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { Channel, Episode, Mode, Provider } from "@/src/contracts/ops-types";
-import { channelLabels, commands, providerLabels } from "../site/ops-data";
+import type { Brief, Channel, Episode, Mode, Provider } from "@/src/contracts/ops-types";
+import { channelLabels, commands, imageModelLabel } from "../site/ops-data";
 
 export function PromptBar({
-  mode, value, episodes, episode, channel, provider, models, busy, disabled, focusKey, onChange, onEpisode,
+  mode, value, episodes, episode, channel, provider, imageModels, busy, disabled, focusKey, onChange, onEpisode,
   onChannel, onProvider, onSend, onStop, onDetach,
 }: {
   mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; provider: Provider;
-  models?: Record<Provider, string>; busy: boolean; disabled: boolean; focusKey: number;
+  imageModels?: Brief["imageModels"]; busy: boolean; disabled: boolean; focusKey: number;
   onChange(value: string): void; onEpisode(episode: Episode): void; onChannel(channel: Channel): void;
   onProvider(provider: Provider): void; onSend(value: string): void; onStop(): void; onDetach(): void;
 }) {
@@ -136,24 +136,26 @@ export function PromptBar({
           onSelect={(event) => setCursor(event.currentTarget.selectionStart)} onKeyDown={keyDown} />
         <div className="ops-prompt-toolbar">
           <div className="ops-prompt-tools">
-            <div className="ops-models" role="group" aria-label="本轮模型生态">
-              {(["gemini", "openai"] as const).map((id) => (
-                <button key={id} type="button" aria-pressed={provider === id} data-testid={`provider-${id}`} onClick={() => onProvider(id)}
-                  title={models?.[id] ? `${providerLabels[id]} · ${models[id]}` : providerLabels[id]}>
-                  <span className={`ops-model-dot ${id}`} aria-hidden="true" />{providerLabels[id]}
-                </button>
-              ))}
+            <div className="ops-models" role="group" aria-label="下轮创作模型">
+              {(["gemini", "openai"] as const).map((id) => {
+                const label = imageModelLabel(id, imageModels);
+                return <button key={id} type="button" aria-pressed={provider === id} data-testid={`provider-${id}`} onClick={() => onProvider(id)} title={label}>
+                  <span className={`ops-model-dot ${id}`} aria-hidden="true" /><span className="ops-model-label">{label}</span>
+                </button>;
+              })}
             </div>
-            {production && (
-              <label className="ops-channel">
-                <select aria-label="投递渠道" value={channel} onChange={(event) => onChannel(event.target.value as Channel)}>
-                  {Object.entries(channelLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                </select>
-                <NavArrowDown width={12} height={12} aria-hidden="true" />
-              </label>
-            )}
-            <button type="button" className="ops-icon-button ops-shortcut" onClick={() => insertToken("@")} title="选择剧集" aria-label="选择剧集"><AtSign width={15} height={15} /></button>
-            <button type="button" className="ops-icon-button ops-shortcut" onClick={() => insertToken("/")} title="输入指令" aria-label="输入指令">/</button>
+            <div className="ops-prompt-controls">
+              {production && (
+                <label className="ops-channel">
+                  <select aria-label="投递渠道" value={channel} onChange={(event) => onChannel(event.target.value as Channel)}>
+                    {Object.entries(channelLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                  <NavArrowDown width={12} height={12} aria-hidden="true" />
+                </label>
+              )}
+              <button type="button" className="ops-icon-button ops-shortcut" onClick={() => insertToken("@")} title="选择剧集" aria-label="选择剧集"><AtSign width={15} height={15} /></button>
+              <button type="button" className="ops-icon-button ops-shortcut" onClick={() => insertToken("/")} title="输入指令" aria-label="输入指令">/</button>
+            </div>
           </div>
           {busy ? (
             <button type="button" className="ops-send" aria-label="停止生成" title="停止生成" onClick={onStop}><Square width={16} height={16} /></button>

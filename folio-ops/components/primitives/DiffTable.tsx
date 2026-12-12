@@ -50,8 +50,8 @@ export function DiffTable({ preview, working, busy, blocked, error, onConfirm, o
             <tbody>
               {changes.map(({ row, field }) => (
                 <tr key={`${row.id}:${field}`}>
-                  <th scope="row"><strong>{row.label}</strong><small>{fields[field] ?? field} · v{row.version}</small></th>
-                  <td className="ops-diff-old">{display(field, row.before[field])}</td>
+                  <th scope="row"><strong>{row.label}</strong><small>{fields[field] ?? field} · {row.version === 0 ? "新建" : `v${row.version}`}</small></th>
+                  <td className="ops-diff-old">{display(field, row.version === 0 ? undefined : row.before[field])}</td>
                   <td className="ops-diff-new">{display(field, row.after[field])}</td>
                 </tr>
               ))}

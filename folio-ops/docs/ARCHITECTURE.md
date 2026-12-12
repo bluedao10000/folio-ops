@@ -21,7 +21,9 @@
 
 ## v1 接口与文件所有权
 
-所有类型以 src/contracts/ops-types.ts 为准。JSON 错误返回 {error:string}。UI 只发同源请求。sessionId 为服务端生成的 UUID。所有日期为 ISO 8601。授权版本从 1 起。
+所有类型以 src/contracts/ops-types.ts 为准。JSON 错误返回 {error:string}。UI 只发同源请求。sessionId 为服务端生成的 UUID。所有日期为 ISO 8601。已保存的授权版本从 1 起。版本 0 仅用于尚未创建授权的变更预览。
+
+创作室自由输入时，Pi 同时获得六项业务工具。生成前必须已有当集剧情，渲染前必须已有封面，改图时必须匹配当前包的封面。显式快捷指令和划词润色仍按各自工具范围执行。画布同题重出通过 `/pack` 发送 `regenerate=true`、原包 ID、渠道与编辑选定的提供商。服务端从原包绑定剧集、角色和开聊问题，为新草稿签发独立追踪链接。`Brief.imageModels` 提供当前生图模型名称，`Brief.licenses` 包含独立登记的作品授权。
 
 - A 负责 app/（排除 app/api/）、components/。GET /api/brief → Brief。POST /api/chat 发送 ChatRequest，SSE 每条为 data: 单行 OpsEvent JSON 外加空行。先 session 再任意 tool/text_delta/artifact，错误用 error，最后 done。新草稿后服务端推送 pack 和定稿 diff_preview 两个 artifact。手动点击定稿也可 POST /api/preview {sessionId,filters:{packIds:[id]},patch:{kind:"pack",status:"APPROVED"}} → DiffPreview。所有确认只 POST /api/approve ApprovalRequest → {packs:Pack[]}，成功后刷新 brief。GET /api/media/{id} → PNG。独立回执可轮询 brief 更新，不能覆盖当前聊天的筛选和审批。UI 明示 demo、mock、无数据。导出双图与文案深链在浏览器执行。
 - B 负责 src/server/pi/、.pi/skills/folio-campaign/SKILL.md、app/api/{chat,brief}/route.ts。src/server/pi/index.ts 导出 runChat(req:ChatRequest, emit:Emit, signal:AbortSignal):Promise<void> 和 getBrief():Promise<Brief>。runChat 自己发 session、error、done。六项工具按 ToolInputs/ToolOutputs，禁止模型输入 provider。图 1 临时保存，render_slide2_chat 收齐配文，使用 store.saveDraft 一次插入包、双图、文案、深链，然后异步发起两次 store.scan，发更新后的 pack 与定稿审批。改图或划词润色派生新包并保留未改素材，重新绑定追踪 ID。/assets、/funnel、/pack、/edit 都可由前端触发。生产只读已配置来源，禁止静默模拟。

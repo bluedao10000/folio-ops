@@ -4,8 +4,8 @@ import {
   createAssistantMessageEventStream, type AssistantMessage, type JsonObject, type TextContent, type ToolCall,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { Episode, ToolInputs, ToolName } from "../../contracts/ops-types";
-import { demoLedger, externalPostUrl } from "./actions";
+import type { EpisodeRef, Hooks, ToolInputs, ToolName } from "../../contracts/ops-types";
+import { demoLedger, externalPostUrl, type Action } from "./actions";
 import type { CampaignTurn } from "./campaign";
 import { demoEpisodes } from "./fixtures";
 
@@ -15,22 +15,40 @@ function toolCall<K extends ToolName>(name: K, args: ToolInputs[K]): ToolCall {
   return { type: "toolCall", id: `folio_${randomUUID().replaceAll("-", "")}`, name, arguments: args as JsonObject };
 }
 
-export function demoEpisode(episode: Episode | undefined, instruction: string) {
+function demoEpisode(episode: EpisodeRef | undefined, instruction: string, source?: EpisodeRef): Hooks | undefined {
   return demoEpisodes.find(item => episode
     ? item.workSlug === episode.workSlug && item.chapterSlug === episode.chapterSlug
     : instruction.includes(item.workSlug) || instruction.includes(item.characterName) || instruction.includes(item.workTitle))
+    ?? (!episode && /夜宴|药屋/u.test(instruction) ? demoEpisodes[0] : undefined)
+    ?? (!episode && source ? demoEpisode(source, instruction) : undefined)
     ?? (episode ? undefined : demoEpisodes[0]);
 }
 
+// The offline model simulates intent selection. The real model receives a fixed studio tool set.
+function demoAction({ action, instruction, request, source }: CampaignTurn["options"]): Action {
+  if (action !== "chat") return action;
+  if (/标记.{0,10}已发布|登记.{0,10}已发布/u.test(instruction)) return "publish";
+  if (request.mode === "studio") {
+    const command = instruction.replace(/^(?:请|能不能|可以)?(?:帮我)?\s*/u, "");
+    if (source && /^(?:改图|修图|调色|改.{0,8}(?:封面|海报|图\s*[一1])|图\s*[一1].{0,10}(?:改|换|调|加|删)|(?:把|将).{0,12}(?:画面|海报|封面|标题).{0,10}(?:调|改|加大))/u.test(command)) return "edit";
+    if (/^(?:请)?(?:做|画|生成|制作|出).{0,28}(?:海报|封面|双图|投递包|宣传包|图文包)/u.test(command)) return "pack";
+  }
+  if (/复盘|漏斗|转化率/u.test(instruction)) return "insights";
+  if (/台账|查.{0,8}授权|资产列表|批量|授权.{0,8}(?:改|设|更新)|将.{0,24}(?:授权|法务).{0,8}(?:改|设|更新)/u.test(instruction)) return "records";
+  return "chat";
+}
+
 function reply(turn: CampaignTurn, step: number): string | ToolCall {
-  const { action, instruction, request, source } = turn.options;
-  const ledger = () => demoLedger(instruction, source);
-  switch (action) {
+  const { instruction, request, source, knownWorks } = turn.options;
+  const ledger = () => demoLedger(instruction, knownWorks, source);
+  switch (demoAction(turn.options)) {
     case "pack": {
-      const episode = demoEpisode(request.episode, instruction);
+      const episode = demoEpisode(request.regenerate ? source : request.episode, instruction, source);
       if (!episode) return "这是演示环境，可选剧集见清晨简报。";
       const { workSlug, chapterSlug, characterSlug, question } = episode;
       const cowboy = workSlug === "cowboy-bebop-tv";
+      const prior = source?.assets.find(asset => asset.slot === "slide_1_meme")?.promptUsed;
+      const variation = !request.regenerate ? "" : prior?.includes("青蓝逆光") ? "金紫撞色，" : "青蓝逆光，";
       const title = cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
       const body = cowboy
         ? "卡特琳娜和阿西莫夫一起进了酒吧。他盯着买家，她先去找出口。等到散场，两个人还会一起走吗？到 Folio 时光，找卡特琳娜当面聊两轮。"
@@ -38,18 +56,19 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
       if (step === 0) return toolCall("folio_get_episode_hooks", { workSlug, chapterSlug });
       if (step === 1) return toolCall("generate_creative_meme", {
         aspectRatio: "3:4",
-        prompt: cowboy
+        prompt: variation + (cowboy
           ? '3:4 夜色西部酒馆，倾斜橙红窗框对照深紫窄门，卡特琳娜回头辨认出口，手写粗体大字“两个人进门，一双眼睛找退路”。'
-          : '3:4 斜切漫画分镜，猫猫一脸嫌弃地扶住发簪，陆孙含笑端起鱼脍，漆器朱红与烛光冷暖对撞，手写粗体大字“这顿饭不对劲”。',
+          : '3:4 斜切漫画分镜，猫猫一脸嫌弃地扶住发簪，陆孙含笑端起鱼脍，漆器朱红与烛光冷暖对撞，手写粗体大字“这顿饭不对劲”。'),
       });
       if (step === 2) return toolCall("render_slide2_chat", {
-        workSlug, chapterSlug, characterSlug, hookPrompt: question, title, copyBody: body,
+        workSlug, chapterSlug, characterSlug, hookPrompt: request.regenerate && source ? source.hookPrompt : question, title, copyBody: body,
       });
       return "演示双图包已备好。右侧可查看封面、角色试聊和配文。";
     }
     case "edit": {
       const image = source?.assets.find(asset => asset.slot === "slide_1_meme");
-      return step === 0 && image
+      if (!image) return "请先选择要修订的图文包。";
+      return step === 0
         ? toolCall("edit_creative_meme", { assetId: image.id, editInstruction: instruction || "加强封面光影" })
         : "演示封面已修订，更新稿在右侧。";
     }
@@ -71,7 +90,8 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
     }
     case "publish": {
       const url = externalPostUrl(instruction);
-      return step === 0 && source && url ? toolCall("manage_packs_and_licenses", {
+      if (!source || !url) return "请先选择图文包并提供已发布帖子的完整链接。";
+      return step === 0 ? toolCall("manage_packs_and_licenses", {
         action: "preview", filters: { packIds: [source.id] },
         patch: { kind: "pack", status: "PUBLISHED", externalPostUrl: url },
       }) : "发布登记预览已生成，请核对变更。";
@@ -86,8 +106,8 @@ function reply(turn: CampaignTurn, step: number): string | ToolCall {
       return step === 0 ? toolCall("manage_packs_and_licenses", { action: "insights", filters: ledger().filters })
         : "漏斗使用当前筛选的同步记录，可点开对应图文快照。";
     case "chat": {
-      const episode = demoEpisode(request.episode, instruction);
-      if (episode && step === 0 && (request.episode || /剧情|钩子|@/u.test(instruction))) {
+      const episode = demoEpisode(request.episode, instruction, source);
+      if (episode && step === 0 && /剧情|钩子|@/u.test(instruction)) {
         return toolCall("folio_get_episode_hooks", { workSlug: episode.workSlug, chapterSlug: episode.chapterSlug });
       }
       return "当前为演示。可以从清晨简报选一集制作双图，也可以查询资产台账或查看漏斗。";

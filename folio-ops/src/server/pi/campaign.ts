@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  Artifact, Asset, Channel, ChatRequest, Emit, Hooks, Pack, PackLink, ToolInputs, ToolOutputs,
+  Artifact, Asset, Channel, ChatRequest, Emit, Episode, Hooks, Pack, PackLink, ToolInputs, ToolOutputs,
 } from "../../contracts/ops-types";
 import { objects, store } from "../db";
 import { OpsError as DatabaseError } from "../db/validation";
@@ -15,6 +15,8 @@ interface TurnOptions {
   action: Action;
   instruction: string;
   source?: Pack;
+  availableEpisodes: Episode[];
+  knownWorks: Pick<Episode, "workSlug" | "workTitle">[];
   sessionId: string;
   model: string;
   emit: Emit;
@@ -60,6 +62,7 @@ export class CampaignTurn {
   readonly channel: Channel;
   private hooks?: Hooks;
   private creative?: { asset: Asset; bytes: Uint8Array };
+  private creativeAttempted = false;
   private mediaCalls = 0;
   private renderCalls = 0;
   private checks?: Promise<OpsError | undefined>;
@@ -70,8 +73,9 @@ export class CampaignTurn {
   private insightsShown = false;
 
   constructor(readonly options: TurnOptions) {
-    this.channel = options.source && ["edit", "polish"].includes(options.action)
-      ? options.source.link.channel : options.request.channel ?? "xiaohongshu";
+    const { action, request, source } = options;
+    this.channel = source && (request.regenerate || ["edit", "polish"].includes(action))
+      ? source.link.channel : request.channel ?? "xiaohongshu";
   }
 
   private artifact(artifact: Artifact) {
@@ -88,23 +92,29 @@ export class CampaignTurn {
   }
 
   async getHooks(input: ToolInputs["folio_get_episode_hooks"], toolSignal?: AbortSignal) {
-    const requested = this.options.request.episode;
-    if (this.creative && this.hooks && (this.hooks.workSlug !== input.workSlug || this.hooks.chapterSlug !== input.chapterSlug)) {
-      throw new OpsError("封面已生成，请在下一轮切换剧集");
+    const { request, source } = this.options;
+    const requested = request.regenerate ? source : request.episode;
+    if (this.creative && this.hooks) {
+      if (this.hooks.workSlug !== input.workSlug || this.hooks.chapterSlug !== input.chapterSlug) {
+        throw new OpsError("封面已生成，请在下一轮切换剧集");
+      }
+      return this.hooks;
     }
     if (requested && (requested.workSlug !== input.workSlug || requested.chapterSlug !== input.chapterSlug)) {
       throw new OpsError("当前制作选定了另一集，请先切换剧集");
     }
     this.hooks = await getHooks({
       workSlug: input.workSlug, chapterSlug: input.chapterSlug,
-      characterSlug: requested?.characterSlug, sceneId: requested?.sceneId,
+      characterSlug: requested?.characterSlug, sceneId: request.episode?.sceneId,
     }, this.signal(toolSignal));
     this.artifact({ kind: "hooks", hooks: this.hooks });
     return this.hooks;
   }
 
   async generate(input: ToolInputs["generate_creative_meme"], toolSignal?: AbortSignal): Promise<Asset> {
-    if (this.options.action !== "pack" || !this.hooks) throw new OpsError("制作双图包前请先读取选定剧集");
+    this.creativeAttempted = true;
+    if (!this.hooks) throw new OpsError("制作双图包前请先读取选定剧集");
+    if (this.options.request.regenerate && input.referenceImages?.length) throw new OpsError("重新生成需要重新创作封面，请移除参考图");
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成封面");
     const signal = this.signal(toolSignal);
     const allowed = this.options.source?.assets.filter(asset => asset.slot === "slide_1_meme") ?? [];
@@ -124,14 +134,14 @@ export class CampaignTurn {
   }
 
   private draft(episode: Pick<Pack, "workSlug" | "chapterSlug" | "workTitle" | "episode" | "characterSlug" | "characterName">,
-    title: string, hookPrompt: string, hasNewImage: boolean, assets: Asset[]): Pack {
+    title: string, hookPrompt: string, hasNewImage: boolean, assets: Asset[], channel = this.channel): Pack {
     const { request, sessionId, model } = this.options;
     const newPack = { id: this.packId, ...episode, hookPrompt };
     return {
       ...newPack, title, assets, status: "DRAFT", version: 1, createdAt: new Date().toISOString(),
       selectedProvider: request.provider,
       selectedModel: hasNewImage ? `${model} + ${imageModel(request.provider)}` : model,
-      piSessionId: sessionId, link: makeLink(newPack, this.channel),
+      piSessionId: sessionId, link: makeLink(newPack, channel),
       license: { workSlug: episode.workSlug, workTitle: episode.workTitle, licenseStatus: "UNCONTACTED", version: 1 },
     };
   }
@@ -168,7 +178,8 @@ export class CampaignTurn {
   }
 
   async render(input: ToolInputs["render_slide2_chat"], toolSignal?: AbortSignal): Promise<Pack> {
-    if (this.options.action !== "pack" || this.ready || !this.creative || !this.hooks) {
+    this.creativeAttempted = true;
+    if (this.ready || !this.creative || !this.hooks) {
       throw new OpsError("请在当前轮先读取剧情并生成封面");
     }
     const hooks = this.hooks;
@@ -178,19 +189,21 @@ export class CampaignTurn {
     if (++this.renderCalls > 2) throw new OpsError("角色试演已达本轮尝试次数");
     const signal = this.signal(toolSignal);
     const { asset, bytes } = this.creative;
+    const original = this.options.request.regenerate ? this.options.source : undefined;
+    const hookPrompt = original?.hookPrompt ?? input.hookPrompt;
     const chatAssetId = randomUUID();
     const copy: Asset = {
       id: randomUUID(), packId: this.packId, slot: "social_copy", channel: this.channel,
       copyTitle: input.title, copyBody: input.copyBody,
     };
     const chat: Asset = {
-      id: chatAssetId, packId: this.packId, slot: "slide_2_chat", channel: this.channel, promptUsed: input.hookPrompt,
+      id: chatAssetId, packId: this.packId, slot: "slide_2_chat", channel: this.channel, promptUsed: hookPrompt,
     };
-    const { workSlug, chapterSlug, workTitle, episode, characterSlug, characterName } = hooks;
+    const { workSlug, chapterSlug, workTitle, episode, characterSlug, characterName } = original ?? hooks;
     const draft = this.draft({ workSlug, chapterSlug, workTitle, episode, characterSlug, characterName },
-      input.title, input.hookPrompt, true, [asset, chat, copy]);
-    const answer = await roleplayReply(hooks, input.hookPrompt, signal);
-    const screenshot = await renderChat(hooks, input.hookPrompt, answer, signal);
+      input.title, hookPrompt, true, [asset, chat, copy]);
+    const answer = await roleplayReply(hooks, hookPrompt, signal);
+    const screenshot = await renderChat(hooks, hookPrompt, answer, signal);
     signal.throwIfAborted();
     [asset.mediaUrl, chat.mediaUrl] = await Promise.all([objects.put(asset.id, bytes), objects.put(chatAssetId, screenshot)]);
     return this.save(draft, signal);
@@ -205,16 +218,17 @@ export class CampaignTurn {
   private derivePack(source: Pack, title: string, hasNewImage: boolean, assets: Asset[]) {
     const { workSlug, chapterSlug, workTitle, episode, characterSlug, characterName } = source;
     return this.draft({ workSlug, chapterSlug, workTitle, episode, characterSlug, characterName }, title,
-      source.hookPrompt, hasNewImage, assets);
+      source.hookPrompt, hasNewImage, assets, source.link.channel);
   }
 
   async edit(input: ToolInputs["edit_creative_meme"], toolSignal?: AbortSignal): Promise<Asset> {
+    this.creativeAttempted = true;
     const source = this.options.source;
     const original = source?.assets.find(asset => asset.slot === "slide_1_meme" && asset.id === input.assetId);
-    if (this.options.action !== "edit" || !source || !original) {
+    if (!source || !original) {
       throw new OpsError("只能编辑当前选定图文包的封面");
     }
-    if (this.ready || ++this.mediaCalls > 2) throw new OpsError("这一轮已经修订封面");
+    if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成或修订封面");
     const signal = this.signal(toolSignal);
     const images = [await objects.get(mediaObjectId(original.mediaUrl))];
     const bytes = await creativePicture({
@@ -258,12 +272,12 @@ export class CampaignTurn {
     const { action, sessionId, source, instruction } = this.options;
     this.signal(toolSignal).throwIfAborted();
     if (input.action === "preview") {
-      if (!input.patch || !["records", "publish"].includes(action) || this.previews >= 2) {
+      if (!input.patch || !["records", "publish", "chat"].includes(action) || this.previews >= 2) {
         throw new OpsError("请在台账中明确本次变更的范围和目标");
       }
       if (input.patch.kind === "pack" && input.patch.status === "PUBLISHED") {
         const url = externalPostUrl(instruction);
-        if (action !== "publish" || !source || !url) throw new OpsError("请选定图文包，输入已发布帖子的链接");
+        if (!["publish", "chat"].includes(action) || !source || !url) throw new OpsError("请选定图文包，输入已发布帖子的链接");
         input = { action: "preview", filters: { packIds: [source.id] },
           patch: { kind: "pack", status: "PUBLISHED", externalPostUrl: url } };
       } else if (action === "publish") {
@@ -278,10 +292,14 @@ export class CampaignTurn {
       this.artifact(preview);
       return preview;
     }
-    const packs = await store.list(input.filters);
-    const result: Artifact = input.action === "insights"
-      ? { kind: "insights", packs, recommendation: recommendation(packs) }
-      : { kind: "records", packs };
+    let result: Artifact;
+    if (input.action === "insights") {
+      const packs = await store.list(input.filters);
+      result = { kind: "insights", packs, recommendation: recommendation(packs) };
+    } else {
+      const [packs, licenses] = await Promise.all([store.list(input.filters), store.listLicenses(input.filters)]);
+      result = { kind: "records", packs, licenses };
+    }
     this.recordsShown ||= result.kind === "records";
     this.insightsShown ||= result.kind === "insights";
     this.artifact(result);
@@ -296,7 +314,7 @@ export class CampaignTurn {
     const problem = await this.settle();
     if (problem) throw problem;
     const { action } = this.options;
-    if (["pack", "edit", "polish"].includes(action) && !this.ready) {
+    if ((this.creativeAttempted || ["pack", "edit", "polish"].includes(action)) && !this.ready) {
       throw new OpsError(this.lastFailure ?? "当前对话尚未生成图文草稿");
     }
     if (action === "publish" && !this.previews) {

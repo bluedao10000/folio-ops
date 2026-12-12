@@ -124,15 +124,34 @@ export async function getHooks(ref: EpisodeChoice, signal: AbortSignal): Promise
   };
 }
 
-export async function weeklyEpisodes(signal: AbortSignal): Promise<{ episodes: Episode[]; warning?: string }> {
+export interface WeeklyCatalog {
+  episodes: Episode[];
+  works: Pick<Episode, "workSlug" | "workTitle">[];
+  warning?: string;
+}
+
+export async function weeklyEpisodes(signal: AbortSignal): Promise<WeeklyCatalog> {
   const project = ({ highlights: _highlights, conflicts: _conflicts, questions: _questions, ...episode }: Hooks): Episode => episode;
-  if (isDemo()) return { episodes: demoEpisodes.map(project) };
-  if (!process.env.CONTENT_API_URL) return { episodes: [], warning: "尚未配置 Folio 内容服务" };
+  if (isDemo()) return {
+    episodes: demoEpisodes.map(project),
+    works: demoEpisodes.map(({ workSlug, workTitle }) => ({ workSlug, workTitle })),
+  };
+  if (!process.env.CONTENT_API_URL) return { episodes: [], works: [], warning: "尚未配置 Folio 内容服务" };
 
   const response = await knowledge("weekly-updates?region=cn", signal);
   if (!Array.isArray(response?.items)) throw new OpsError("Folio 周更数据暂不可用");
 
-  const aired = records(response.items)
+  // Rights can be negotiated before broadcast. Do not apply the playable-episode cap here.
+  const items = records(response.items);
+  const titles = new Map<string, string>();
+  for (const item of items) {
+    const work = slug.safeParse(item.work);
+    const title = shortText(item.workName, 200);
+    if (work.success && title && !title.includes("\0") && (item.status === "aired" || item.status === "scheduled")) {
+      titles.set(work.data, title);
+    }
+  }
+  const aired = items
     .filter(item => item.status === "aired" && asDate(item.airedAt)
       && slug.safeParse(item.work).success && slug.safeParse(item.chapter).success)
     .sort((a, b) => Date.parse(String(b.airedAt)) - Date.parse(String(a.airedAt))).slice(0, 16);
@@ -150,7 +169,9 @@ export async function weeklyEpisodes(signal: AbortSignal): Promise<{ episodes: E
     }
   }
   signal.throwIfAborted();
-  return { episodes, warning };
+  for (const episode of episodes) titles.set(episode.workSlug, episode.workTitle);
+  const works = Array.from(titles, ([workSlug, workTitle]) => ({ workSlug, workTitle }));
+  return { episodes, works, warning };
 }
 
 function runPreviewCli(executable: string, hooks: Hooks, input: unknown, signal: AbortSignal): Promise<unknown> {

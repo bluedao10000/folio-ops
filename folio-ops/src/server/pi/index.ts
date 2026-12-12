@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { InMemoryCredentialStore, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Brief, ChatRequest, Emit, Episode, Pack, ToolName } from "../../contracts/ops-types";
-import { store, todayReleases } from "../db";
+import { store } from "../db";
+import { episodesForBrief } from "../catalog";
 import { OpsError as DatabaseError } from "../db/validation";
 import { externalPostUrl, operation, selectedCopy, type Action } from "./actions";
 import { CampaignTurn } from "./campaign";
-import { apiKey, appRoot, isDemo, modelNames, OpsError, piProviders, publicError, sessionRoot, waitWithSignal } from "./config";
+import { apiKey, appRoot, imageModel, isDemo, modelNames, OpsError, piProviders, publicError, sessionRoot, waitWithSignal } from "./config";
 import { fixtureStream } from "./demo-model";
 import { folioOpsExtension, isToolName, toolLabels, toolNames } from "./extension";
-import { getHooks, weeklyEpisodes } from "./knowledge";
 import { chatRequest } from "./validation";
 
 const activeSessions = new Set<string>();
@@ -25,7 +25,7 @@ const actionDirectives: Record<Action, string> = {
   pack: "制作新包，顺序调用 folio_get_episode_hooks、generate_creative_meme、render_slide2_chat。生成图 2 时一并提交标题和正文。每一步等上一步成功后再调用。",
   edit: "只修订当前焦点包的图 1。请用 edit_creative_meme，编辑要求写入 editInstruction。",
   polish: "润色选中的原文，最终只输出可直接替换选中文字的成稿。不要输出标签、外层引号、代码块、Markdown 或解释。",
-  records: "使用 manage_packs_and_licenses。查询用 query。遇到明确的台账变更请求，从编辑指令提取目标和筛选范围，用 preview。如编辑缺少必要范围，先问编辑。",
+  records: "使用 manage_packs_and_licenses。查询用 query。遇到明确的台账变更请求，从编辑指令提取目标和筛选范围，用 preview。编辑提到已知作品时，用已知作品中的 workSlug 筛选，包括尚无图文包的作品。如编辑缺少必要范围，先问编辑。",
   insights: "用 manage_packs_and_licenses 的 insights 查询实际漏斗数据。点击人数为零或缺失同步时不作推断。",
   publish: "用 manage_packs_and_licenses 的 preview 给当前焦点包生成 PUBLISHED 待确认计划。使用编辑提交的外部帖子链接。",
   chat: "根据编辑要求答复。查询剧情或台账时调用对应工具。",
@@ -41,53 +41,13 @@ const actionTools: Record<Action, readonly ToolName[]> = {
   chat: ["folio_get_episode_hooks", "manage_packs_and_licenses", "run_copyright_engine"],
 };
 
-const cacheMs = 5 * 60_000;
-type Catalog = Pick<Brief, "episodes" | "newReleases" | "warning">;
-let cached: { key: string; expires: number; pending: Promise<Catalog> } | undefined;
-
-async function readCatalog(): Promise<Catalog> {
-  const signal = AbortSignal.timeout(11_000);
-  const [week, intake] = await Promise.allSettled([weeklyEpisodes(signal), todayReleases()]);
-  const result: Catalog = week.status === "fulfilled" ? week.value : {
-    episodes: [], warning: publicError(week.reason, "Folio 周更内容服务暂不可用"),
-  };
-  if (intake.status === "rejected") {
-    return { ...result, warning: [result.warning, "今日入库记录暂不可用"].filter(Boolean).join(" · ") };
-  }
-  if (!intake.value) return result;
-  // Release time and broadcast time are different. Backfilled episodes may be outside this week's schedule.
-  const key = (item: Pick<Episode, "workSlug" | "chapterSlug">) => item.workSlug + "/" + item.chapterSlug;
-  const episodes = new Map(result.episodes.map(episode => [key(episode), episode]));
-  const missing = intake.value.filter(ref => !episodes.has(key(ref))).slice(0, 12);
-  for (let i = 0; i < missing.length && !signal.aborted; i += 4) {
-    const batch = await Promise.allSettled(missing.slice(i, i + 4).map(ref => getHooks(ref, signal)));
-    for (const value of batch) {
-      if (value.status !== "fulfilled") continue;
-      const { highlights: _facts, questions: _questions, conflicts: _conflicts, ...episode } = value.value;
-      if (episode.airedAt && Date.parse(episode.airedAt) <= Date.now()) episodes.set(key(episode), episode);
-    }
-  }
-  const newReleases = intake.value.filter(ref => episodes.has(key(ref)));
-  return { ...result, newReleases, episodes: [...episodes.values()] };
-}
-
-async function episodesForBrief(): Promise<Catalog> {
-  if (isDemo()) return readCatalog();
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format();
-  const key = [date, process.env.CONTENT_API_URL, Boolean(process.env.CONTENT_RELEASE_DATABASE_URL)].join("|");
-  if (!cached || cached.key !== key || cached.expires <= Date.now()) {
-    const entry = { key, expires: Date.now() + cacheMs, pending: readCatalog() };
-    cached = entry;
-    entry.pending.then(data => {
-      if (data.warning) entry.expires = Date.now() + 30_000;
-    }, () => { entry.expires = 0; });
-  }
-  return cached.pending;
-}
+const studioDirective = `根据编辑本轮实际要求选择工具。明确要求画海报、做封面或制作图文包时，用工作上下文确定剧集，依次读取当集剧情、生成封面、渲染试聊并保存配文。每一步等前一步成功。修改当前封面（包括改图中文字、版式、颜色）时，使用当前图 1 的资产标识调用修订工具。缺少必要的剧集或图文包时先问编辑。普通对话只回答，需要时查询剧情、台账或当前图片检测。`;
+const naturalLedgerDirective = `台账查询使用 query，漏斗查询使用 insights。按已知作品中的 workSlug 查询或预览授权，包括尚无图文包的作品。仅在编辑明确要求变更时使用 preview。登记已发布需选定源图文包并提供实际帖子链接。`;
 
 export async function getBrief(): Promise<Brief> {
-  const [content, packs] = await Promise.all([episodesForBrief(), store.list()]);
-  return { ...content, packs, demo: isDemo(), models: modelNames() };
+  const [{ episodes, newReleases, warning }, packs, licenses] = await Promise.all([episodesForBrief(), store.list(), store.listLicenses()]);
+  return { episodes, newReleases, warning, packs, licenses, demo: isDemo(), models: modelNames(),
+    imageModels: { gemini: imageModel("gemini"), openai: imageModel("openai") } };
 }
 
 async function openSessionFile(sessionId: string, resume: boolean) {
@@ -114,20 +74,35 @@ function asModelContext(source: Pack | undefined) {
   const copy = source.assets.find(asset => asset.slot === "social_copy");
   return {
     id: source.id, title: source.title, workSlug: source.workSlug, chapterSlug: source.chapterSlug,
-    characterName: source.characterName, status: source.status, channel: source.link.channel,
+    characterName: source.characterName, characterSlug: source.characterSlug, hookPrompt: source.hookPrompt,
+    status: source.status, channel: source.link.channel,
     license: source.license.licenseStatus, imageAssetId: source.assets.find(asset => asset.slot === "slide_1_meme")?.id,
     chatAssetId: source.assets.find(asset => asset.slot === "slide_2_chat")?.id,
     copyTitle: copy?.copyTitle, copyBody: copy?.copyBody,
   };
 }
 
-function messageFor(turn: CampaignTurn, availableEpisodes: Episode[]) {
-  const { action, instruction, request, source } = turn.options;
-  const context = JSON.stringify({
-    channel: turn.channel, episode: request.episode, availableEpisodes, source: asModelContext(source),
-    selection: request.selection, externalPostUrl: action === "publish" ? externalPostUrl(instruction) : undefined,
+function messageFor(turn: CampaignTurn) {
+  const { action, instruction, request, source, availableEpisodes, knownWorks } = turn.options;
+  const selected = request.episode;
+  const episode = selected && (availableEpisodes.find(item => item.workSlug === selected.workSlug
+    && item.chapterSlug === selected.chapterSlug && item.characterSlug === selected.characterSlug
+    && item.sceneId === selected.sceneId) ?? {
+    workSlug: selected.workSlug, chapterSlug: selected.chapterSlug,
+    characterSlug: selected.characterSlug, sceneId: selected.sceneId,
   });
-  return `${actionDirectives[action]}\n\n工作上下文：\n${context}\n\n编辑指令：\n${instruction || "执行当前操作"}`;
+  const directive = action === "chat" ? [
+    request.mode === "studio" ? studioDirective : actionDirectives.chat,
+    naturalLedgerDirective,
+  ].join("\n") : actionDirectives[action];
+  const regenerate = request.regenerate
+    ? "为当前焦点包重新制作完整草稿。必须使用源包的作品、章节、角色、试聊问题和渠道。以本轮所选生态重新创作封面。" : undefined;
+  const context = JSON.stringify({
+    channel: turn.channel, episode, availableEpisodes: availableEpisodes.length ? availableEpisodes : undefined,
+    knownWorks, source: asModelContext(source), selection: request.selection,
+    externalPostUrl: ["publish", "chat"].includes(action) ? externalPostUrl(instruction) : undefined,
+  });
+  return `${[directive, regenerate].filter(Boolean).join("\n")}\n\n工作上下文：\n${context}\n\n编辑指令：\n${instruction || "执行当前操作"}`;
 }
 
 export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: AbortSignal): Promise<void> {
@@ -165,11 +140,20 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     const source = request.packId ? await store.get(request.packId) ?? undefined : undefined;
     const { action, instruction } = operation(request);
     if (request.packId && !source) throw new OpsError("找不到选定的图文包");
+    if (request.regenerate
+      && (action !== "pack" || !source || request.episode || request.selection || request.channel !== source.link.channel)) {
+      throw new OpsError("重新生成只能使用源图文包及其原渠道");
+    }
     if (!source && ["edit", "polish", "publish"].includes(action)) throw new OpsError("请先选定一个图文包");
     if (action === "publish" && !externalPostUrl(instruction)) throw new OpsError("请输入已发布帖子的完整链接");
     if (action === "polish") selectedCopy(source, request.selection);
 
-    const turn = new CampaignTurn({ request, action, instruction, source, sessionId, model: modelId, emit, signal });
+    const studio = action === "chat" && request.mode === "studio";
+    const catalog = action === "pack" || action === "records" || action === "chat"
+      ? await waitWithSignal(episodesForBrief(), signal) : undefined;
+    const availableEpisodes = action === "pack" || studio ? catalog?.episodes ?? [] : [];
+    const knownWorks = catalog?.works ?? [];
+    const turn = new CampaignTurn({ request, action, instruction, source, availableEpisodes, knownWorks, sessionId, model: modelId, emit, signal });
     pendingTurn = turn;
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, signal,
@@ -207,7 +191,7 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     session = created.session;
     session.setAutoRetryEnabled(false);
     session.agent.toolExecution = "sequential";
-    const allowed = actionTools[action];
+    const allowed = studio ? toolNames : actionTools[action];
     session.setActiveToolsByName([...allowed]);
     const activeTools = session.getActiveToolNames();
     if (activeTools.length !== allowed.length || activeTools.some(name => !isToolName(name) || !allowed.includes(name))) {
@@ -237,9 +221,8 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
       }
     });
 
-    const availableEpisodes = action === "pack" && !request.episode && !demo ? (await waitWithSignal(episodesForBrief(), signal)).episodes : [];
     signal.throwIfAborted();
-    await session.prompt(messageFor(turn, availableEpisodes), {
+    await session.prompt(messageFor(turn), {
       expandPromptTemplates: false,
       preflightResult: status => { if (status === "started" && signal.aborted) abort(); },
     });

@@ -1,5 +1,6 @@
 import type { ApprovalRequest, DiffPreview, DiffRow, License, Pack, PackFilters, Patch } from "../../contracts/ops-types";
-import { listPacks } from "./packs";
+import { episodesForBrief } from "../catalog";
+import { listLicenses, listLicenseTargets, listPacks } from "./packs";
 import { inTransaction, pool, requireDatabase, type Database } from "./postgres";
 import { approvalRequest, OpsError, parseOps, previewRequest } from "./validation";
 
@@ -55,7 +56,7 @@ function packDiff(pack: Pack, patch: PackPatch): DiffRow | null {
 
 function licenseDiff(license: License, patch: LicensePatch): DiffRow | null {
   const before = {
-    licenseStatus: license.licenseStatus,
+    licenseStatus: license.version === 0 ? "" : license.licenseStatus,
     licensorName: license.licensorName ?? "",
     legalTicketNo: license.legalTicketNo ?? "",
     authorizedEdition: license.authorizedEdition ?? "",
@@ -72,37 +73,69 @@ function licenseDiff(license: License, patch: LicensePatch): DiffRow | null {
   return { id: license.workSlug, label: license.workTitle, version: license.version, before, after };
 }
 
+function validatePackSelection(filters: PackFilters, packIds: string[]): void {
+  const matchedIds = new Set(packIds);
+  if (filters.packIds?.some((id) => !matchedIds.has(id))) {
+    throw new OpsError(404, "指定图文包不存在或未匹配筛选条件");
+  }
+  if (packIds.length > 500) throw new OpsError(400, "请缩小筛选范围至 500 条以内");
+}
+
+async function preparePackPlan(filters: PackFilters, patch: PackPatch): Promise<Omit<StoredPlan, "patch">> {
+  const packs = await listPacks(filters);
+  validatePackSelection(filters, packs.map((pack) => pack.id));
+  const rows: DiffRow[] = [];
+  const licenseVersions: Record<string, number> = {};
+  for (const pack of packs) {
+    const row = packDiff(pack, patch);
+    if (!row) continue;
+    rows.push(row);
+    if (patch.status === "PUBLISHED") licenseVersions[pack.workSlug] = pack.license.version;
+  }
+  return { rows, packIds: rows.map((row) => row.id), licenseVersions };
+}
+
+async function findNewLicense(filters: PackFilters): Promise<License | undefined> {
+  const { workSlug, licenseStatus, search, ...packScoped } = filters;
+  if (!workSlug || Object.values(packScoped).some((value) => value !== undefined)) return;
+  if (licenseStatus && licenseStatus !== "UNCONTACTED") return;
+  if ((licenseStatus || search) && (await listLicenses({ workSlug })).length) return;
+  const catalog = await episodesForBrief();
+  const work = catalog.works.find((candidate) => candidate.workSlug === workSlug);
+  if (!work) throw new OpsError(404, "作品未收录于 Folio 周更目录");
+  if (search && !`${workSlug} ${work.workTitle}`.toLowerCase().includes(search.toLowerCase())) return;
+  return { ...work, licenseStatus: "UNCONTACTED", version: 0 };
+}
+
+async function prepareLicensePlan(filters: PackFilters, patch: LicensePatch): Promise<Omit<StoredPlan, "patch">> {
+  const targets = await listLicenseTargets(filters);
+  validatePackSelection(filters, targets.flatMap((target) => target.packIds));
+  if (targets.length > 500) throw new OpsError(400, "请缩小筛选范围至 500 条以内");
+  if (!targets.length) {
+    const license = await findNewLicense(filters);
+    if (license) targets.push({ license, packIds: [] });
+  }
+  const rows: DiffRow[] = [];
+  const packIds: string[] = [];
+  for (const target of targets) {
+    const row = licenseDiff(target.license, patch);
+    if (!row) continue;
+    rows.push(row);
+    packIds.push(...target.packIds);
+  }
+  return { rows, packIds, licenseVersions: {} };
+}
+
 export async function preview(sessionId: string, filters: PackFilters, patch: Patch): Promise<DiffPreview> {
   requireDatabase();
   const request = parseOps(previewRequest, { sessionId, filters, patch });
-  const packs = await listPacks(request.filters);
-  const missing = request.filters.packIds?.some((id) => !packs.some((pack) => pack.id === id));
-  if (missing) throw new OpsError(404, "指定图文包不存在或未匹配筛选条件");
-  if (packs.length > 500) throw new OpsError(400, "请缩小筛选范围至 500 条以内");
-
-  const rows: DiffRow[] = [];
-  const seenWorks = new Set<string>();
-  const licenseVersions: Record<string, number> = {};
-  for (const pack of packs) {
-    if (request.patch.kind === "license" && seenWorks.has(pack.workSlug)) continue;
-    seenWorks.add(pack.workSlug);
-    const row = request.patch.kind === "pack" ? packDiff(pack, request.patch) : licenseDiff(pack.license, request.patch);
-    if (!row) continue;
-    rows.push(row);
-    if (request.patch.kind === "pack" && request.patch.status === "PUBLISHED") {
-      licenseVersions[pack.workSlug] = pack.license.version;
-    }
-  }
-  if (!rows.length) throw new OpsError(409, "没有匹配的变更");
-
-  const rowIds = new Set(rows.map((row) => row.id));
   const plan: StoredPlan = {
     patch: request.patch,
-    rows,
-    packIds: packs.filter((pack) => rowIds.has(request.patch.kind === "pack" ? pack.id : pack.workSlug))
-      .map((pack) => pack.id),
-    licenseVersions,
+    ...(request.patch.kind === "license"
+      ? await prepareLicensePlan(request.filters, request.patch)
+      : await preparePackPlan(request.filters, request.patch)),
   };
+  if (!plan.rows.length) throw new OpsError(409, "没有匹配的变更");
   const result = await pool.query<{ id: string; expires_at: Date }>(`
     INSERT INTO growth.approvals (session_id, preview, expires_at)
     VALUES ($1, $2::jsonb, clock_timestamp() + interval '15 minutes')
@@ -113,7 +146,7 @@ export async function preview(sessionId: string, filters: PackFilters, patch: Pa
     id: result.rows[0].id,
     sessionId: request.sessionId,
     patch: request.patch,
-    rows,
+    rows: plan.rows,
     expiresAt: result.rows[0].expires_at.toISOString(),
   };
 }
@@ -123,20 +156,31 @@ function stale(): OpsError {
 }
 
 async function applyLicensePlan(database: Database, plan: StoredPlan, patch: LicensePatch): Promise<void> {
-  const ids = plan.rows.map((row) => row.id);
   const current = await database.query<{ work_slug: string; version: number }>(`
     SELECT work_slug, version FROM growth.work_licenses
     WHERE work_slug = ANY($1::text[]) ORDER BY work_slug FOR UPDATE
-  `, [ids]);
+  `, [plan.rows.map((row) => row.id)]);
   const versions = new Map(current.rows.map((row) => [row.work_slug, row.version]));
-  if (plan.rows.some((row) => versions.get(row.id) !== row.version)) throw stale();
+  if (plan.rows.some((row) => (versions.get(row.id) ?? 0) !== row.version)) throw stale();
 
+  const details = [patch.licenseStatus, patch.licensorName, patch.legalTicketNo, patch.authorizedEdition, patch.validUntil];
+  const newWork = plan.rows.find((row) => row.version === 0);
+  if (newWork) {
+    const inserted = await database.query(`
+      INSERT INTO growth.work_licenses
+        (license_status, licensor_name, legal_ticket_no, authorized_edition, valid_until, work_slug, work_title, updated_by)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'editor')
+      ON CONFLICT (work_slug) DO NOTHING
+    `, [...details, newWork.id, newWork.label]);
+    if (inserted.rowCount !== 1) throw stale();
+    return;
+  }
   await database.query(`
     UPDATE growth.work_licenses SET license_status = $1, licensor_name = COALESCE($2, licensor_name),
       legal_ticket_no = COALESCE($3, legal_ticket_no), authorized_edition = COALESCE($4, authorized_edition),
       valid_until = COALESCE($5::timestamptz, valid_until), updated_by = 'editor'
     WHERE work_slug = ANY($6::text[])
-  `, [patch.licenseStatus, patch.licensorName, patch.legalTicketNo, patch.authorizedEdition, patch.validUntil, ids]);
+  `, [...details, plan.rows.map((row) => row.id)]);
 }
 
 async function applyPackPlan(database: Database, plan: StoredPlan, patch: PackPatch): Promise<void> {

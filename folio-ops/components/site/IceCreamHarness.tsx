@@ -11,7 +11,7 @@ import { RecordsTable } from "@/components/primitives/RecordsTable";
 import { InsightCards } from "@/components/primitives/InsightCards";
 import { MorningBrief } from "./MorningBrief";
 import { StudioPane } from "./StudioPane";
-import { imageAssets, modeLabels, promptMode, providerLabels } from "./ops-data";
+import { imageAssets, imageModelLabel, modeLabels, promptMode } from "./ops-data";
 import { useBrief, useWorkspace, type SendOptions } from "./useOps";
 
 function PanelHeader({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
@@ -64,18 +64,32 @@ export function IceCreamHarness() {
   const packById = new Map(packs.map((pack) => [pack.id, pack]));
   const pack = thread.packId ? packById.get(thread.packId) : undefined;
   const snapshot = snapshotId ? packById.get(snapshotId) : undefined;
-  const recordMatches = thread.records?.map((record) => packById.get(record.id) ?? record) ?? packs;
   const preview = thread.previews.assets?.value;
   const changedRows = new Set(preview?.rows.map(({ id }) => id));
-  const recordIds = new Set(recordMatches.map(({ id }) => id));
+  const matchedPacks = thread.records?.packs.map((record) => packById.get(record.id) ?? record) ?? packs;
+  const matchedIds = new Set(matchedPacks.map(({ id }) => id));
   const related = preview && thread.records ? packs.filter((record) =>
-    !recordIds.has(record.id) && changedRows.has(preview.patch.kind === "license" ? record.workSlug : record.id),
+    !matchedIds.has(record.id) && changedRows.has(preview.patch.kind === "license" ? record.workSlug : record.id),
   ) : [];
-  const records = [...related, ...recordMatches];
+  const records = [...related, ...matchedPacks];
+  const licensesBySlug = new Map(brief?.licenses.map((license) => [license.workSlug, license]));
+  const licenseMatches = new Map(thread.records?.licenses?.map(license => [license.workSlug, license]) ?? []);
+  if (preview?.patch.kind === "license") {
+    for (const id of changedRows) {
+      const license = licensesBySlug.get(id);
+      if (license && !licenseMatches.has(id)) licenseMatches.set(id, license);
+    }
+  }
+  const representedWorks = new Set(records.map(({ workSlug }) => workSlug));
+  const visibleLicenses = thread.records ? licenseMatches : licensesBySlug;
+  const standaloneLicenses = [...visibleLicenses.values()].filter(({ workSlug }) => !representedWorks.has(workSlug)).map((license) => {
+    const latest = licensesBySlug.get(license.workSlug);
+    return latest && latest.version >= license.version ? latest : license;
+  });
   const insightPacks = thread.insights?.packs.map((record) => packById.get(record.id) ?? record) ?? packs.filter(({ status }) => status === "PUBLISHED");
   const latestTurn = thread.turns.at(-1);
   const currentProvider = running ? latestTurn?.provider ?? preferences.provider : preferences.provider;
-  const currentModel = running && thread.session?.provider === currentProvider ? thread.session.model : brief?.models[currentProvider];
+  const currentModel = imageModelLabel(currentProvider, brief?.imageModels);
   const demo = brief?.demo || thread.session?.demo;
   const studioPreview = thread.previews.studio;
   const assetsPreview = thread.previews.assets;
@@ -165,6 +179,12 @@ export function IceCreamHarness() {
     }
   }
 
+  function regenerate(provider: Provider) {
+    if (!pack || running || working) return;
+    preferences.pick(provider);
+    void workspace.send("/pack 同题重出一版", { pack, channel: pack.link.channel, provider, regenerate: true });
+  }
+
   function useRecommendation(suggestion: string, source?: Pack) {
     const episode = source && episodes.find((item) => item.workSlug === source.workSlug && item.chapterSlug === source.chapterSlug);
     if (episode) workspace.chooseEpisode(episode);
@@ -182,8 +202,8 @@ export function IceCreamHarness() {
     </button>
   );
   const runtime = (
-    <span className="ops-runtime" title={currentModel ? `${providerLabels[currentProvider]} · ${currentModel}` : providerLabels[currentProvider]}>
-      <i data-running={running} /> <span>{currentModel || providerLabels[currentProvider]}</span>
+    <span className="ops-runtime" title={currentModel} aria-label={`${running ? "本轮使用" : "当前创作模型"} ${currentModel}`}>
+      <i data-running={running} aria-hidden="true" /><span>{currentModel}</span>
     </span>
   );
   const modeToggle = (to: "primary" | "companion", label: string, icon: ReactNode) => (
@@ -191,7 +211,7 @@ export function IceCreamHarness() {
   );
   const prompt = (
     <PromptBar mode={mode} value={draft} episodes={episodes} episode={thread.episode} channel={thread.channel}
-      provider={preferences.provider} models={brief?.models} busy={running} disabled={working} focusKey={focusKey}
+      provider={preferences.provider} imageModels={brief?.imageModels} busy={running} disabled={working} focusKey={focusKey}
       onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }} onChannel={workspace.chooseChannel} onProvider={preferences.pick}
       onSend={runPrompt} onStop={workspace.stop} onDetach={workspace.clearEpisode} />
   );
@@ -235,7 +255,8 @@ export function IceCreamHarness() {
               {warningBanner}
               {diff("assets")}
               {notices && <p className="ops-panel-notice" role={workspace.actionIssue ? "alert" : "status"}>{notices}</p>}
-              <RecordsTable packs={records} searched={Boolean(thread.records)} pending={!brief && !issue} preview={assetsPreview?.value} onOpen={openPack} onReset={workspace.clearRecords} />
+              <RecordsTable packs={records} licenses={standaloneLicenses} searched={Boolean(thread.records)} pending={!brief && !issue}
+                preview={assetsPreview?.value} onOpen={openPack} onReset={workspace.clearRecords} />
             </section>
             <aside className="ops-window ops-panel ops-companion-pane ops-dock">
               <PanelHeader actions={<>{runtime}{modeToggle("primary", assetsPreview ? "查看变更" : "返回矩阵", <ArrowLeft width={14} height={14} />)}</>}>
@@ -248,13 +269,13 @@ export function IceCreamHarness() {
         ) : (
           <>
             <section className="ops-window ops-panel ops-primary-pane">
-              <PanelHeader actions={<>{demo && <span className="ops-tag" data-tone="orange">演示</span>}{runtime}
+              <PanelHeader actions={<>{demo && <span className="ops-tag" data-tone="orange">演示</span>}{mode !== "morning" && runtime}
                 {mode === "studio" && modeToggle("companion", "画布", <MediaImage width={14} height={14} />)}
                 {mode === "insights" && snapshot && modeToggle("companion", "快照", <MediaImage width={14} height={14} />)}
                 {themeControl}</>}><h2>{modeLabels[mode]}</h2></PanelHeader>
               {warningBanner}
               {mode === "morning" && (
-                <div className="ops-content-scroll"><MorningBrief brief={brief} packs={packs} onEpisode={pickEpisode}
+                <div className="ops-content-scroll"><MorningBrief brief={brief} packs={packs} provider={currentProvider} onEpisode={pickEpisode}
                   onAssets={() => navigate("assets")} onInsights={() => navigate("insights")} /></div>
               )}
               {mode === "studio" && <ChatThread key={workspace.key} turns={thread.turns} mode="studio" blank={threadBlank} onOpen={openPackById}
@@ -272,8 +293,8 @@ export function IceCreamHarness() {
             {mode === "studio" && (
               <aside className="ops-window ops-panel ops-companion-pane ops-studio">
                 <PanelHeader actions={modeToggle("primary", "返回对话", <ArrowLeft width={14} height={14} />)}><MediaImage width={17} height={17} /><h2>图文画布</h2></PanelHeader>
-                <StudioPane key={pack?.id} pack={pack} running={running} working={working} hasPreview={Boolean(studioDiff)}
-                  onEdit={edit} onPreview={() => { if (pack) { void workspace.previewPack(pack); setMobilePane("primary"); } }} />
+                <StudioPane key={pack?.id} pack={pack} running={running} working={working} hasPreview={Boolean(studioDiff)} imageModels={brief?.imageModels}
+                  onEdit={edit} onRegenerate={regenerate} onPreview={() => { if (pack) { void workspace.previewPack(pack); setMobilePane("primary"); } }} />
               </aside>
             )}
             {mode === "insights" && snapshot && (
@@ -282,7 +303,7 @@ export function IceCreamHarness() {
                   onClick={() => { setSnapshotId(undefined); setMobilePane("primary"); }}><Xmark width={17} height={17} /></button>}>
                   <MediaImage width={17} height={17} /><h2>图文快照</h2>
                 </PanelHeader>
-                <StudioPane key={snapshot.id} pack={snapshot} running={false} snapshot />
+                <StudioPane key={snapshot.id} pack={snapshot} running={false} imageModels={brief?.imageModels} snapshot />
               </aside>
             )}
           </>

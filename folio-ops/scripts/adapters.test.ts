@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { getHooks, roleplayReply, weeklyEpisodes } from "../src/server/pi/knowledge";
 import { creativePicture } from "../src/server/pi/media";
+import { OpsError } from "../src/server/pi/config";
 
 const signal = new AbortController().signal;
 const prompt = "两人隔桌对望，前景是发簪。";
@@ -17,6 +18,7 @@ test("image generation and editing stay on the selected provider, including afte
   const png = await sharp({ create: {width: 192, height: 256, channels: 3, background: "#234"} }).png().toBuffer();
   const data = png.toString("base64");
   const requests: Request[] = [];
+  t.mock.method(console, "error", () => {});
   let shouldFail = false;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const request = new Request(url, init);
@@ -84,6 +86,8 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
     if (path.endsWith("/weekly-updates")) return Response.json({ items: [
       {work, chapter, workName: "潮汐邮局", episode: 1, airedAt, status: "aired"},
       {work, chapter: "later", workName: "潮汐邮局", episode: 2, airedAt, status: "scheduled"},
+      {work: "night-train", workName: "夜班车", status: "scheduled"},
+      {work: "invalid/slug", workName: "无效作品", status: "scheduled"},
     ] });
     if (path.endsWith("/chapters/" + chapter)) return Response.json({ work: { title: "潮汐邮局" }, chapter: {slug:chapter, title: "来信", episode:1}, blocks: [{text:"邮差退回了一封信。"}] });
     if (path.endsWith("/episodes/" + chapter + "/roleplay")) return Response.json({
@@ -96,6 +100,10 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
   });
   const brief = await weeklyEpisodes(signal);
   assert.equal(brief.episodes.length, 1);
+  assert.deepEqual(brief.works, [
+    { workSlug: work, workTitle: "潮汐邮局" },
+    { workSlug: "night-train", workTitle: "夜班车" },
+  ]);
   const hooks = await getHooks(brief.episodes[0], signal);
   assert.equal(hooks.question, question);
   assert(!JSON.stringify([brief, hooks]).includes(sentinel));
@@ -111,4 +119,67 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
       assert.equal(body.sceneId, "letter");
     } else assert(!req.headers.has("authorization"));
   }
+});
+
+test("Gemini accepts JPEG and WebP for generation and editing, then returns PNG bytes", async (t) => {
+  Object.assign(process.env, { OPS_DEMO: "0", GEMINI_API_KEY: randomUUID() });
+  const source = sharp({ create: { width: 192, height: 256, channels: 3, background: "#267" } });
+  const reference = await source.clone().png().toBuffer();
+  let mime = "";
+  let data = "";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: "completed",
+    steps: [{ type: "model_output", content: [
+      { type: "text", text: sentinel },
+      { type: "image", mime_type: "text/plain", data: "ignored" },
+      { type: "image", mime_type: mime, data },
+    ] }],
+  }));
+  for (const format of ["jpeg", "webp"] as const) {
+    mime = "image/" + format;
+    data = (await source.clone().toFormat(format).toBuffer()).toString("base64");
+    for (const images of [[], [reference]]) {
+      const png = await creativePicture({ provider: "gemini", prompt, signal, images });
+      const meta = await sharp(png).metadata();
+      assert.deepEqual([meta.format, meta.width, meta.height], ["png", 192, 256]);
+    }
+  }
+});
+
+test("image diagnostics report provider, HTTP status and safe codes without leaking model input or credentials", async (t) => {
+  const key = randomUUID();
+  Object.assign(process.env, { OPS_DEMO: "0", OPENAI_API_KEY: key, GEMINI_API_KEY: key });
+  const privateText = [key, prompt, sentinel].join(" ");
+  const logs: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args); });
+  let reply: Response | undefined;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!reply) throw new Error(privateText);
+    return reply;
+  });
+  async function check(provider: "gemini" | "openai", response: Response | undefined, code: string) {
+    reply = response;
+    await assert.rejects(creativePicture({ provider, prompt, signal, images: [] }), (error) => {
+      assert(error instanceof OpsError);
+      assert.match(error.message, /图片/);
+      for (const text of [key, prompt, sentinel]) assert(!error.message.includes(text));
+      return true;
+    });
+    assert.equal(logs.length, 1);
+    const log = logs.pop()!;
+    for (const text of [key, prompt, sentinel]) assert(!JSON.stringify(log).includes(text));
+    assert.deepEqual(log.at(-1), { provider, status: response?.status ?? null, code });
+  }
+  await check("gemini", Response.json({
+    error: { status: "RESOURCE_EXHAUSTED", message: privateText },
+  }, { status: 429 }), "RESOURCE_EXHAUSTED");
+  await check("openai", Response.json({
+    error: { code: "rate_limit_exceeded", message: privateText },
+  }, { status: 429 }), "rate_limit_exceeded");
+  await check("openai", Response.json({ error: { code: privateText } }, { status: 403 }), "http_error");
+  await check("gemini", new Response(privateText, { status: 502 }), "http_error");
+  await check("gemini", new Response(privateText), "malformed_response");
+  await check("gemini", Response.json({ status: "completed", steps: [] }), "malformed_response");
+  await check("openai", Response.json({ data: [{ b64_json: Buffer.from(privateText).toString("base64") }] }), "invalid_image");
+  await check("openai", undefined, "transport_error");
 });

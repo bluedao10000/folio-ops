@@ -16,22 +16,53 @@ type PictureOptions = {
   signal: AbortSignal;
 };
 
-async function fetchPicture(url: string, options: RequestInit, signal: AbortSignal) {
-  const response = await fetch(url, {
-    ...options, method: "POST", cache: "no-store", redirect: "error", signal: upstreamSignal(signal, 180000),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("Image request failed");
+const providerCodes = {
+  gemini: new Set(["INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "NOT_FOUND", "RESOURCE_EXHAUSTED",
+    "FAILED_PRECONDITION", "DEADLINE_EXCEEDED", "INTERNAL", "UNAVAILABLE"]),
+  openai: new Set(["rate_limit_exceeded", "insufficient_quota", "invalid_api_key", "model_not_found",
+    "invalid_image", "invalid_image_format", "content_policy_violation", "server_error"]),
+};
+
+class ImageProviderFailure extends Error {
+  constructor(readonly status: number | null, readonly code: string) {
+    super(code);
   }
-  return record(await boundedJson(response, Math.ceil(pngLimit * 4 / 3) + 8192));
 }
 
-function decodedImage(data: unknown) {
-  if (typeof data !== "string" || data.length > Math.ceil(pngLimit * 4 / 3)) {
-    throw new Error("Missing image bytes");
+async function fetchPicture(provider: Provider, url: string, options: RequestInit, signal: AbortSignal) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options, method: "POST", cache: "no-store", redirect: "error", signal: upstreamSignal(signal, 180000),
+    });
+  } catch {
+    throw new ImageProviderFailure(null, "transport_error");
+  }
+  if (!response.ok) {
+    const failure = record(record(await boundedJson(response, 16_384).catch(() => undefined)).error);
+    const code = provider === "gemini" ? failure.status : failure.code;
+    throw new ImageProviderFailure(response.status,
+      typeof code === "string" && providerCodes[provider].has(code) ? code : "http_error");
+  }
+  try {
+    const body = record(await boundedJson(response, Math.ceil(pngLimit * 4 / 3) + 8192));
+    return { status: response.status, body };
+  } catch {
+    throw new ImageProviderFailure(response.status, "malformed_response");
+  }
+}
+
+function decodedImage(data: unknown, status: number) {
+  if (typeof data !== "string") throw new ImageProviderFailure(status, "malformed_response");
+  if (data.length > Math.ceil(pngLimit / 3) * 4 || data.length % 4 === 1
+    || (data.endsWith("=") && data.length % 4 !== 0) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(data)) {
+    throw new ImageProviderFailure(status, "invalid_image");
   }
   return Buffer.from(data, "base64");
+}
+
+function isImageMime(value: unknown): boolean {
+  return typeof value === "string" && /^image\/[^\s/]+$/i.test(value);
 }
 
 async function geminiPicture({ prompt, images, signal }: PictureOptions, key: string) {
@@ -44,16 +75,18 @@ async function geminiPicture({ prompt, images, signal }: PictureOptions, key: st
     response_format: { type: "image", mime_type: "image/png", aspect_ratio: "3:4", image_size: "2K" },
     store: false,
   };
-  const output = await fetchPicture("https://generativelanguage.googleapis.com/v1beta/interactions", {
+  const { body, status } = await fetchPicture("gemini", "https://generativelanguage.googleapis.com/v1beta/interactions", {
     headers: { "x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": "2026-05-20" },
     body: JSON.stringify(payload),
   }, signal);
-  if (output.status !== "completed") throw new Error("Image interaction did not complete");
-  const image = records(output.steps)
+  if (body.status !== "completed") throw new ImageProviderFailure(status, "malformed_response");
+  const image = records(body.steps)
     .filter(step => step.type === "model_output")
     .flatMap(step => records(step.content))
-    .find(item => item.type === "image" && item.mime_type === "image/png");
-  return decodedImage(image?.data ?? record(output.output_image).data);
+    .find(item => item.type === "image" && isImageMime(item.mime_type) && typeof item.data === "string");
+  const fallback = record(body.output_image);
+  const data = image?.data ?? ((fallback.mime_type === undefined || isImageMime(fallback.mime_type)) ? fallback.data : undefined);
+  return { status, bytes: decodedImage(data, status) };
 }
 
 async function openAiPicture({ prompt, images, signal }: PictureOptions, key: string) {
@@ -65,11 +98,11 @@ async function openAiPicture({ prompt, images, signal }: PictureOptions, key: st
     form.append("image[]", new Blob([Uint8Array.from(image)], { type: "image/png" }), "reference.png");
   }
   const editing = images.length > 0;
-  const output = await fetchPicture(`https://api.openai.com/v1/images/${editing ? "edits" : "generations"}`, {
+  const { body, status } = await fetchPicture("openai", `https://api.openai.com/v1/images/${editing ? "edits" : "generations"}`, {
     headers: { Authorization: `Bearer ${key}`, ...(!editing && { "Content-Type": "application/json" }) },
     body: editing ? form : JSON.stringify(fields),
   }, signal);
-  return decodedImage(records(output.data)[0]?.b64_json);
+  return { status, bytes: decodedImage(records(body.data)[0]?.b64_json, status) };
 }
 
 export async function creativePicture(options: PictureOptions) {
@@ -80,8 +113,10 @@ export async function creativePicture(options: PictureOptions) {
   const key = apiKey(provider);
   const label = provider === "gemini" ? "Gemini" : "OpenAI";
   if (!key) throw new OpsError(`请配置 ${label} 服务密钥`);
+  let responseStatus: number | null = null;
   try {
-    const bytes = await (provider === "gemini" ? geminiPicture(options, key) : openAiPicture(options, key));
+    const { status, bytes } = await (provider === "gemini" ? geminiPicture(options, key) : openAiPicture(options, key));
+    responseStatus = status;
     signal.throwIfAborted();
     const image = sharp(bytes, { limitInputPixels: 24_000_000 });
     const meta = await image.metadata();
@@ -92,8 +127,11 @@ export async function creativePicture(options: PictureOptions) {
     signal.throwIfAborted();
     if (png.byteLength > pngLimit) throw new Error("Image exceeded size limit");
     return png;
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+    const { status, code } = error instanceof ImageProviderFailure
+      ? error : { status: responseStatus, code: "invalid_image" };
+    console.error("[folio-ops] Image provider request failed", { provider, status, code });
     throw new OpsError(`${label} 图片服务未返回可用的竖版图片`);
   }
 }
@@ -171,7 +209,11 @@ export function renderChat(hooks: Hooks, question: string, answer: string, signa
 
 async function demoPicture({ prompt, images, workSlug, signal }: PictureOptions) {
   const source = images[0];
-  if (!source && workSlug === "cowboy-bebop-tv") {
+  // Only the offline fixtures use these locally typeset headlines and alternate palettes.
+  const enlarge = source && /标题.{0,8}(?:大|放大)/u.test(prompt);
+  const palette = prompt.startsWith("青蓝逆光") ? "main{filter:hue-rotate(175deg)}" :
+    prompt.startsWith("金紫撞色") ? "main{filter:hue-rotate(-60deg) saturate(1.2)}" : "";
+  if ((!source || enlarge) && workSlug === "cowboy-bebop-tv") {
     return screenshot(`
       <main><header>FOLIO 时光 <span>演示样张</span></header><article><p>星际牛仔 · 第 1 集</p>
       <h1>两个人进门<br>一双眼睛找退路</h1><small>她在看出口，他在看买家。</small></article></main>`, `
@@ -186,9 +228,13 @@ async function demoPicture({ prompt, images, workSlug, signal }: PictureOptions)
         p{font-size:32px;letter-spacing:4px;color:#ffa776;margin:0 0 14px}
         h1{font:800 103px/1.12 "Noto Serif CJK SC","Songti SC",serif;margin:0 0 36px;letter-spacing:0}
         small{display:inline-block;border-top:8px solid #e5484d;padding-top:22px;font-size:35px}
+        ${palette}${enlarge ? "h1{font-size:125px}" : ""}
     `, signal);
   }
-  if (!source) return screenshot(demoPoster, demoPosterCss, signal);
+  if (!source || (enlarge && workSlug === "kusuriya-s3-2026")) {
+    const headline = enlarge ? "h1{font-size:166px;left:33px;letter-spacing:0}" : "";
+    return screenshot(demoPoster, demoPosterCss + palette + headline, signal);
+  }
   const cool = /冷|蓝|夜色/u.test(prompt);
   const warm = /暖|金|夕照/u.test(prompt);
   const picture = sharp(source, { limitInputPixels: 24_000_000 }).resize(size.width, size.height)

@@ -1,9 +1,9 @@
 import { ArrowRight, BookStack, Calendar, GraphUp, MediaImage } from "iconoir-react";
-import type { Brief, Episode, Pack } from "@/src/contracts/ops-types";
-import { formatNumber, formatRate, imageAssets, sameDayInShanghai, summarize } from "./ops-data";
+import type { Brief, Episode, Pack, Provider } from "@/src/contracts/ops-types";
+import { formatNumber, formatRate, imageAssets, imageModelLabel, sameDayInShanghai, summarize } from "./ops-data";
 
-export function MorningBrief({ brief, packs, onEpisode, onAssets, onInsights }: {
-  brief?: Brief; packs: Pack[]; onEpisode(episode: Episode): void; onAssets(): void; onInsights(): void;
+export function MorningBrief({ brief, packs, provider, onEpisode, onAssets, onInsights }: {
+  brief?: Brief; packs: Pack[]; provider: Provider; onEpisode(episode: Episode): void; onAssets(): void; onInsights(): void;
 }) {
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86_400_000);
@@ -17,14 +17,20 @@ export function MorningBrief({ brief, packs, onEpisode, onAssets, onInsights }: 
   const published = packs.filter((pack) => pack.publishedAt && sameDayInShanghai(pack.publishedAt, yesterday));
   const { totals, reported } = summarize(published);
   const cleared = packs.filter((pack) => imageAssets(pack).every((asset) => asset?.copyright?.status === "PASS")).length;
-  const licensed = new Set(packs.filter(({ license }) => license.licenseStatus.startsWith("LICENSED_")
-    && (!license.validUntil || Date.parse(license.validUntil) > today.getTime())).map(({ workSlug }) => workSlug)).size;
+  const licensed = brief?.licenses.filter((license) => license.licenseStatus.startsWith("LICENSED_")
+    && (!license.validUntil || Date.parse(license.validUntil) > today.getTime())).length ?? 0;
   const dateLabel = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "long" }).format(today);
+  const modelLabel = imageModelLabel(provider, brief?.imageModels);
 
   return (
     <div className="ops-morning">
       <div className="ops-morning-heading">
-        <p className="ops-date"><Calendar width={14} height={14} />{dateLabel} <span>·</span> 上海</p>
+        <div className="ops-morning-meta">
+          <p className="ops-date"><Calendar width={14} height={14} />{dateLabel} <span>·</span> 上海</p>
+          <span className="ops-brief-model" title={modelLabel} aria-label={`创作模型 ${modelLabel}`}>
+            <i className={`ops-model-dot ${provider}`} aria-hidden="true" /><span>{modelLabel}</span>
+          </span>
+        </div>
         <h1>今天想让读者和谁聊聊？</h1>
       </div>
       <div className="ops-brief-grid">
@@ -32,7 +38,7 @@ export function MorningBrief({ brief, packs, onEpisode, onAssets, onInsights }: 
           <p>{reported ? `开聊率 ${formatRate(totals.guestTurn1Users, totals.clicks)}` : brief ? "暂无归因回执" : "正在读取简报"}</p></div>
         <div className="ops-kpi"><span>{released ? "今日新入库剧集" : "今日播出剧集"}</span><strong>{brief && datesKnown ? formatNumber(newEpisodes.length) : "—"}{brief && datesKnown && <small> 集</small>}</strong>
           <p>{newEpisodes.length ? newEpisodes.map(({ workTitle }) => workTitle).join(" · ") : datesKnown ? "可从近期周更中选题" : "暂无今日播出数据"}</p></div>
-        <div className="ops-kpi"><span>双图检测通过 / 已授权</span><strong>{brief ? `${formatNumber(cleared)} / ${formatNumber(licensed)}` : "—"}</strong>
+        <div className="ops-kpi"><span>双图检测通过 / 已授权</span><strong>{brief ? <>{formatNumber(cleared)} / <span data-testid="brief-license-count">{formatNumber(licensed)}</span></> : "—"}</strong>
           <p>图文包 / 作品{brief?.demo ? " · 演示数据" : ""}</p></div>
       </div>
       {reported > 0 && (

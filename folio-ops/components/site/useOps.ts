@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Brief, Channel, ChatRequest, DiffPreview, Episode, Hooks, Mode, OpsEvent, Pack, Provider } from "@/src/contracts/ops-types";
+import type { Artifact, Brief, Channel, ChatRequest, DiffPreview, Episode, Hooks, Mode, OpsEvent, Pack, Provider } from "@/src/contracts/ops-types";
 import { approvedSchema, briefSchema, diffSchema, eventSchema, promptMode } from "./ops-data";
 
 async function errorMessage(response: Response, fallback: string) {
@@ -108,7 +108,7 @@ interface Thread {
   packId?: string;
   episode?: Episode;
   channel: Channel;
-  records?: Pack[];
+  records?: Extract<Artifact, { kind: "records" }>;
   insights?: ResultSet;
   previews: Partial<Record<ReviewMode, PreviewState>>;
 }
@@ -118,6 +118,8 @@ export interface SendOptions {
   pack?: Pack;
   channel?: Channel;
   selection?: string;
+  provider?: Provider;
+  regenerate?: boolean;
 }
 
 const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", previews: {} });
@@ -247,12 +249,13 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
     const targetMode = promptMode(message, mode);
     const request = { key: keyRef.current, id: ++sequence.current, controller: new AbortController() };
     const channel = options.channel ?? thread.channel;
-    const explicitEpisode = options.episode ?? thread.episode;
+    const explicitEpisode = options.regenerate ? undefined : options.episode ?? thread.episode;
     const packId = options.pack?.id ?? (targetMode === "studio" && !explicitEpisode ? thread.packId : undefined);
+    const turnProvider = options.provider ?? provider;
     const body: ChatRequest = {
-      message, mode: targetMode, provider, sessionId: thread.sessionId,
+      message, mode: targetMode, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId : thread.sessionId,
       episode: targetMode === "studio" ? explicitEpisode : undefined,
-      packId, channel, selection: options.selection,
+      packId, channel, selection: options.selection, regenerate: options.regenerate,
     };
     run.current = request;
     change(request.key, (value) => ({
@@ -260,13 +263,15 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
       episode: options.episode ?? value.episode,
       packId: targetMode === "studio" && options.episode ? undefined : value.packId,
       channel,
-      turns: [...value.turns, { id: request.id, prompt: message, provider, mode: targetMode, selection: options.selection, text: "", tools: [] }],
+      turns: [...value.turns, { id: request.id, prompt: message, provider: turnProvider, mode: targetMode, selection: options.selection, text: "", tools: [] }],
       previews: targetMode === "studio" || targetMode === "assets" ? { ...value.previews, [targetMode]: undefined } : value.previews,
     }));
     navigate(targetMode);
     setRunning(true);
     let returnedError = "";
     let currentSession = body.sessionId;
+    let resultMode: Mode = targetMode;
+    let creative = false;
     const current = () => run.current === request && keyRef.current === request.key;
 
     function onEvent(event: OpsEvent) {
@@ -292,15 +297,20 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
         case "artifact": {
           const artifact = event.artifact;
           if (artifact.kind === "pack") {
+            creative = true;
+            resultMode = "studio";
             upsert([artifact.pack]);
             change(request.key, (value) => ({ ...value, packId: artifact.pack.id, episode: undefined, channel: artifact.pack.link.channel }));
             updateTurn(request, (turn) => ({ ...turn, result: { packId: artifact.pack.id, title: artifact.pack.title } }));
           } else if (artifact.kind === "diff_preview" && artifact.sessionId === currentSession) {
-            const scope = targetMode === "studio" ? "studio" : "assets";
+            const scope = targetMode === "studio" && artifact.patch.kind !== "license" ? "studio" : "assets";
+            if (!creative) resultMode = scope;
             change(request.key, (value) => ({ ...value, previews: { ...value.previews, [scope]: { value: artifact } } }));
           } else if (artifact.kind === "records") {
-            change(request.key, (value) => ({ ...value, records: artifact.packs }));
+            if (!creative) resultMode = "assets";
+            change(request.key, (value) => ({ ...value, records: artifact }));
           } else if (artifact.kind === "insights") {
+            if (!creative) resultMode = "insights";
             change(request.key, (value) => ({ ...value, insights: artifact }));
           } else if (artifact.kind === "hooks") {
             updateTurn(request, (turn) => ({ ...turn, hooks: artifact.hooks }));
@@ -312,7 +322,10 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
           updateTurn(request, (turn) => ({ ...turn, error: event.message, ended: "error" }));
           break;
         case "done":
-          if (!returnedError) updateTurn(request, (turn) => ({ ...turn, ended: "done" }));
+          if (!returnedError) {
+            updateTurn(request, (turn) => ({ ...turn, ended: "done", mode: resultMode }));
+            if (resultMode !== targetMode) setMode((current) => current === targetMode ? resultMode : current);
+          }
           break;
       }
     }
@@ -396,8 +409,11 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
       if (!response.ok) throw new Error(await errorMessage(response, "无法确认变更"));
       const result = approvedSchema.parse(await response.json());
       if (action.current !== request || keyRef.current !== threadKey) return;
-      upsert(result.packs);
-      change(threadKey, (old) => ({ ...old, previews: { ...old.previews, [scope]: undefined } }));
+      if (result.packs.length) upsert(result.packs);
+      change(threadKey, (old) => ({
+        ...old, previews: { ...old.previews, [scope]: undefined },
+        records: value.patch.kind === "license" && value.rows.some(row => row.version === 0) ? undefined : old.records,
+      }));
       setNotice(value.patch.kind === "pack" && value.patch.status === "APPROVED" ? "图文包已定稿" : "变更已保存");
       void refresh();
     } catch (error) {

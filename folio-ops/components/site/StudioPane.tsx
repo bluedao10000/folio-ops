@@ -1,9 +1,9 @@
 "use client";
 
-import { Download, EditPencil, Link as LinkIcon, MediaImage, OpenNewWindow, ShieldCheck, Sparks } from "iconoir-react";
+import { Download, EditPencil, Link as LinkIcon, MediaImage, OpenNewWindow, RefreshDouble, ShieldCheck, Sparks } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
-import type { Asset, Pack } from "@/src/contracts/ops-types";
-import { channelLabels, formatDate, imageAssets, licenseLabels, mediaPath, packLabels, packName, safeLink } from "./ops-data";
+import { providers, type Asset, type Brief, type License, type Pack, type Provider } from "@/src/contracts/ops-types";
+import { channelLabels, formatDate, imageAssets, imageModelLabel, licenseLabels, mediaPath, packLabels, packName, safeLink } from "./ops-data";
 import { exportPack } from "./export-pack";
 
 export function Receipt({ asset }: { asset?: Asset }) {
@@ -17,7 +17,7 @@ export function Receipt({ asset }: { asset?: Asset }) {
   );
 }
 
-export function LicenseBadge({ license }: { license: Pack["license"] }) {
+export function LicenseBadge({ license }: { license: License }) {
   const status = license.licenseStatus;
   const tone = status.startsWith("LICENSED_") ? "green" : status === "CONTRACTING" ? "orange" : status === "NEGOTIATING" ? "purple" : "neutral";
   const expired = license.validUntil && Date.parse(license.validUntil) <= Date.now();
@@ -42,9 +42,10 @@ function Slide({ asset, position }: { asset?: Asset; position: 1 | 2 }) {
   );
 }
 
-export function StudioPane({ pack, running, working, snapshot = false, onEdit, onPreview, hasPreview }: {
+export function StudioPane({ pack, running, working, imageModels, snapshot = false, onEdit, onPreview, onRegenerate, hasPreview }: {
   pack?: Pack; running: boolean; working?: boolean; snapshot?: boolean;
-  hasPreview?: boolean; onEdit?(selection?: string): void; onPreview?(): void;
+  imageModels?: Brief["imageModels"]; hasPreview?: boolean;
+  onEdit?(selection?: string): void; onPreview?(): void; onRegenerate?(provider: Provider): void;
 }) {
   const copy = pack?.assets.find(({ slot }) => slot === "social_copy");
   const title = useRef<HTMLHeadingElement>(null);
@@ -161,6 +162,21 @@ export function StudioPane({ pack, running, working, snapshot = false, onEdit, o
           <Download width={15} height={15} />{exporting ? "正在导出…" : "导出图文包"}
         </button>
         {!snapshot && pack.status === "DRAFT" && !hasPreview && <button type="button" className="ops-button ops-primary" disabled={running || working} onClick={onPreview}>预览定稿</button>}
+        {!snapshot && onRegenerate && (
+          <div className="ops-regenerate" role="group" aria-label="同题重出一版">
+            <span><RefreshDouble width={14} height={14} aria-hidden="true" />同题重出一版</span>
+            <div className="ops-regenerate-options">
+              {providers.map((provider) => {
+                const label = imageModelLabel(provider, imageModels);
+                return <button key={provider} type="button" className="ops-button ops-secondary ops-small-button" data-testid={`regenerate-${provider}`}
+                  aria-label={`用 ${label} 同题重出一版`} title={label}
+                  disabled={running || working} onClick={() => onRegenerate(provider)}>
+                  <i className={`ops-model-dot ${provider}`} aria-hidden="true" /><span className="ops-model-label">{label}</span>
+                </button>;
+              })}
+            </div>
+          </div>
+        )}
       </div>
       {notice && <p className="ops-canvas-notice" role="status">{notice}</p>}
     </div>
