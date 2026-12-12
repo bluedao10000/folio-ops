@@ -1,3 +1,4 @@
+import { timeouts } from "../timeouts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,7 +47,9 @@ const naturalLedgerDirective = `图库查询使用 query，漏斗查询使用 in
 
 export async function getBrief(): Promise<Brief> {
   const [{ episodes, newReleases, warning }, packs] = await Promise.all([episodesForBrief(), store.list()]);
-  return { episodes, newReleases, warning, packs, demo: isDemo(), models: modelNames(),
+  const models = modelNames();
+  if (!isDemo()) models.openai = process.env.MAGPIE_CONTENT_MODEL?.trim() || models.openai;
+  return { episodes, newReleases, warning, packs, demo: isDemo(), models,
     imageModels: { gemini: imageModel("gemini"), openai: imageModel("openai") } };
 }
 
@@ -108,10 +111,11 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
   }
   const request: ChatRequest = parsed.data;
   const modelId = modelNames()[request.provider];
+  const route = !isDemo() && request.provider === "openai" && process.env.MAGPIE_CONTENT_MODEL?.trim();
   const sessionId = request.sessionId ?? randomUUID();
   const demo = isDemo();
-  emit({ type: "session", sessionId, provider: request.provider, model: modelId, demo });
-  const signal = AbortSignal.any([incomingSignal, AbortSignal.timeout(300_000)]);
+  emit({ type: "session", sessionId, provider: request.provider, model: route || modelId, demo });
+  const signal = AbortSignal.any([incomingSignal, AbortSignal.timeout(request.provider === "openai" ? timeouts().turnMs : 300_000)]);
   let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
   let sessionManager: SessionManager | undefined;
   let directory: string | undefined;

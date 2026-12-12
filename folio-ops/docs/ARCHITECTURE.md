@@ -13,4 +13,4 @@
 
 Node 24、Next.js standalone、Pi SDK 1.10、Chromium 与中文字体运行于 Cloudflare Containers。Worker 持有 Hyperdrive，容器只经虚拟主机 `http://folio-db.internal` 的出站拦截访问有类型的存储操作。每次操作在 Worker 请求内使用绑定连接串并完成完整事务，不暴露公共 SQL 路由。本机可直接使用 DATABASE_URL。R2 与 PostgreSQL 是全部持久状态。每五分钟触发指标同步。
 
-PostgreSQL 17 的 growth 仅含 packs、assets、pack_links、pi_sessions。类库通过 store.acquireSession 获取六分钟数据库租约，每轮最长五分钟。锁值兼作栅栏，finishSession 只接受仍有效且完全匹配的租约。在一次性临时目录中恢复和导出 Pi JSONL，持久化完成后才结束 SSE。异常退出的租约到期后允许重试。生产凭据只由部署环境注入。
+PostgreSQL 17 的 growth 仅含 packs、assets、pack_links、pi_sessions。store.acquireSession 默认获取六分钟数据库租约，每轮最长五分钟。启用 Magpie 时，图片请求最长十五分钟，OpenAI 对话每轮最长十七分钟，数据库租约延长至十八分钟，以覆盖跨机回传、渲染和保存。锁值兼作栅栏，finishSession 只接受仍有效且完全匹配的租约。在一次性临时目录中恢复和导出 Pi JSONL，持久化完成后才结束 SSE。异常退出的租约到期后允许重试。生产凭据只由部署环境注入。

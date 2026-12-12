@@ -374,3 +374,20 @@ test("cancels a Pi turn, refuses concurrent reuse and unlocks the same session f
   assert.equal(resumed.at(-1)?.type, "done");
   assert.equal((await db.store.list()).length, 0);
 });
+
+test("a Magpie turn retains its lease throughout slow image delivery", async t => {
+  const old = process.env;
+  process.env = { ...old, OPS_DEMO: "0", MAGPIE_BASE_URL: "http://127.0.0.1:3425/v1" };
+  t.after(() => { process.env = old; });
+  const { timeouts } = await import("../src/server/timeouts");
+  const { imageMs, turnMs, leaseMs } = timeouts();
+  assert.ok(imageMs > 180_000 && turnMs > imageMs && leaseMs > turnMs);
+  const id = randomUUID();
+  const start = Date.now();
+  const { lease } = await db.store.acquireSession(id, false);
+  assert.ok(Date.parse(lease) >= start + leaseMs - 1);
+  await db.store.finishSession(id, lease);
+  const next = await db.store.acquireSession(id, true);
+  assert.ok(Date.parse(next.lease) > Date.parse(lease));
+  await db.store.finishSession(id, next.lease);
+});

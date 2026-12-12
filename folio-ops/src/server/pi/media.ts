@@ -1,3 +1,4 @@
+import { timeouts } from "../timeouts";
 import { demoPoster, demoPosterCss } from "./demo-poster";
 import sharp from "sharp";
 import { launchBrowser } from "../browser";
@@ -33,13 +34,14 @@ class ImageProviderFailure extends Error {
 }
 
 async function fetchPicture(provider: Provider, url: string, options: RequestInit, signal: AbortSignal) {
+  const requestSignal = upstreamSignal(signal, provider === "openai" ? timeouts().imageMs : 180_000);
   let response: Response;
   try {
     response = await fetch(url, {
-      ...options, method: "POST", cache: "no-store", redirect: "error", signal: upstreamSignal(signal, 180000),
+      ...options, method: "POST", cache: "no-store", redirect: "error", signal: requestSignal,
     });
   } catch {
-    throw new ImageProviderFailure(null, "transport_error");
+    throw new ImageProviderFailure(null, requestSignal.aborted ? "timeout" : "transport_error");
   }
   if (!response.ok) {
     const failure = record(record(await boundedJson(response, 16_384).catch(() => undefined)).error);
@@ -51,7 +53,7 @@ async function fetchPicture(provider: Provider, url: string, options: RequestIni
     const body = record(await boundedJson(response, Math.ceil(pngLimit * 4 / 3) + 8192));
     return { status: response.status, body };
   } catch {
-    throw new ImageProviderFailure(response.status, "malformed_response");
+    throw new ImageProviderFailure(response.status, requestSignal.aborted ? "timeout" : "malformed_response");
   }
 }
 
@@ -144,6 +146,7 @@ export async function creativePicture(options: PictureOptions) {
     const { status, code } = error instanceof ImageProviderFailure
       ? error : { status: responseStatus, code: "invalid_image" };
     console.error("[folio-ops] Image provider request failed", { provider, status, code });
+    if (code === "timeout") throw new OpsError(`${label} 图片传输超时，可能已生成，请核对用量后再决定是否重试`);
     throw new OpsError(`${label} 图片服务未返回可用的竖版图片`);
   }
 }
