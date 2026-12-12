@@ -12,6 +12,8 @@ node start.mjs
 
 首次启动安装依赖、创建本地 PostgreSQL 17、执行迁移、加载一条昨日样例并启动 Next。打开 [本机工作台](http://127.0.0.1:3000)。Linux x64 自动使用随依赖安装的无头 Chromium。macOS 可直接使用已安装的 Chrome，其他环境用 CHROMIUM_PATH 指向浏览器。渲染环境需要中文字体。演示数据保存在 folio-ops/.local/demo，按 Ctrl+C 关闭。
 
+如果旧版本在安装 sharp 时提示 `Please add node-addon-api`，在仓库根目录执行 `git pull --ff-only`，再运行 `node start.mjs`。启动器会重新安装未完成的依赖，并优先使用对应平台的预编译包。无需删除演示数据或卸载系统的 libvips。单独重装依赖可运行 `node start.mjs --install-only`。
+
 **演示模式使用真实 Pi 会话、PostgreSQL、浏览器截图和审批事务。** 文本推理、图像供应商、剧情资料、角色回复和检测回执使用本地样例，界面标出演示状态。演示不会发送线上请求。演示封面由本机浏览器按代码绘制，样例剧情与投递数据不代表线上发布记录。
 
 1. 从简报点选剧集，或在输入框键入 `@猫猫`。选 Gemini 或 OpenAI，发送 `/pack 做一套西都夜宴的小红书双图包`。
@@ -24,8 +26,8 @@ node start.mjs
 完整配置见 [环境变量示例](folio-ops/.env.example) 和 [服务契约](folio-ops/docs/INTEGRATIONS.md)。在常驻 Node 主机部署，运行目录必须为 folio-ops。使用独立的 PostgreSQL 数据库和可持久写入的私有数据目录，配置代理 TLS 和运营访问凭证。
 
 ```sh
+node start.mjs --install-only
 cd folio-ops
-npm ci
 cp -n .env.example .env.local
 # 在本机填写 .env.local 或使用部署环境注入配置
 npm run migrate
