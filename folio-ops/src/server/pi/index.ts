@@ -10,7 +10,7 @@ import { episodesForBrief } from "../catalog";
 import { OpsError as DatabaseError } from "../db/validation";
 import { externalPostUrl, operation, selectedCopy, type Action } from "./actions";
 import { CampaignTurn } from "./campaign";
-import { apiKey, appRoot, imageModel, isDemo, modelNames, OpsError, piProviders, publicError, waitWithSignal } from "./config";
+import { apiKey, appRoot, imageModel, isDemo, magpie, modelNames, OpsError, piProviders, publicError, waitWithSignal } from "./config";
 import { fixtureStream } from "./demo-model";
 import { folioOpsExtension, isToolName, toolLabels, toolNames } from "./extension";
 import { chatRequest } from "./validation";
@@ -130,7 +130,8 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     directory = await mkdtemp(join(tmpdir(), "folio-pi-"));
     sessionManager = await openSessionFile(sessionId, acquired.entries, directory);
     const provider = piProviders[request.provider];
-    const key = demo ? "isolated-folio-demo" : apiKey(request.provider);
+    const gateway = request.provider === "openai" ? magpie() : undefined;
+    const key = demo ? "isolated-folio-demo" : gateway?.key ?? apiKey(request.provider);
     if (!key) throw new OpsError(`请配置 ${request.provider === "gemini" ? "Gemini" : "OpenAI"} 服务密钥`);
     const source = request.packId ? await store.get(request.packId) ?? undefined : undefined;
     const { action, instruction } = operation(request);
@@ -150,7 +151,7 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     const availableEpisodes = action === "pack" || studio ? catalog?.episodes ?? [] : [];
     const knownWorks = catalog?.works ?? [];
     const turn = new CampaignTurn({ request, action, instruction, source, availableEpisodes, knownWorks, sessionId,
-      model: modelId, imageModel: imageModel(request.provider), emit, signal });
+      model: gateway?.text ?? modelId, imageModel: gateway?.image ?? imageModel(request.provider), emit, signal });
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, signal,
     });
@@ -163,8 +164,10 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
       signal.throwIfAborted();
       if (selected.provider !== provider || selected.id !== model.id) throw new OpsError("本轮文字模型与编辑选择不一致");
       if (++calls > 12) throw new OpsError("本轮工具调用已达上限");
-      return stream(selected, context, {
-        ...options, maxRetries: 0, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+      // Keep Pi's registered model for session state. Route every turn, including tool continuations.
+      const target = gateway ? { ...selected, baseUrl: gateway.base, id: gateway.text } : selected;
+      return stream(target, context, {
+        ...options, ...(gateway && { fetch: gateway.transport }), maxRetries: 0, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
       });
     };
 
@@ -225,6 +228,7 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     await session.waitForIdle();
     signal.throwIfAborted();
     if (!final || ["error", "aborted", "deferred", "length"].includes(final.stopReason)) {
+      if (gateway && final?.stopReason === "error") throw new OpsError("Magpie 文字模型请求失败，请检查网关连接和模型权限");
       throw new OpsError("所选模型未完整返回结果，请重试");
     }
     completed = true;

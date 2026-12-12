@@ -2,7 +2,7 @@ import { demoPoster, demoPosterCss } from "./demo-poster";
 import sharp from "sharp";
 import { launchBrowser } from "../browser";
 import type { Hooks, Provider, VisualStyle } from "../../contracts/ops-types";
-import { apiKey, boundedJson, imageModel, isDemo, OpsError, upstreamSignal } from "./config";
+import { apiKey, boundedJson, imageModel, isDemo, magpie, OpsError, upstreamSignal } from "./config";
 import { record, records, shortText } from "./validation";
 
 const pngLimit = 16 * 1024 * 1024;
@@ -94,18 +94,21 @@ async function geminiPicture({ model, prompt, images, signal }: PictureOptions, 
   return { status, bytes: decodedImage(image?.data, status) };
 }
 
-async function openAiPicture({ model, prompt, images, signal }: PictureOptions, key: string) {
-  const fields = { model: model ?? imageModel("openai"), prompt, size: "1536x2048", output_format: "png", quality: "high" };
+async function openAiPicture({ model, prompt, images, signal }: PictureOptions, key: string, gateway: ReturnType<typeof magpie>) {
+  const base = gateway?.base ?? "https://api.openai.com/v1";
+  const fields = { model: gateway?.image ?? model ?? imageModel("openai"), prompt, size: "1536x2048",
+    output_format: "png", quality: "high", ...(gateway && { n: 1, response_format: "b64_json" }) };
   const form = new FormData();
-  for (const [field, value] of Object.entries(fields)) form.set(field, value);
+  for (const [field, value] of Object.entries(fields)) form.set(field, String(value));
   for (const image of images) {
-    form.append("image[]", new Blob([Uint8Array.from(image)], { type: "image/png" }), "reference.png");
+    form.append(gateway && images.length === 1 ? "image" : "image[]", new Blob([Uint8Array.from(image)], { type: "image/png" }), "reference.png");
   }
   const editing = images.length > 0;
-  const { body, status } = await fetchPicture("openai", `https://api.openai.com/v1/images/${editing ? "edits" : "generations"}`, {
+  const { body, status } = await fetchPicture("openai", `${base}/images/${editing ? "edits" : "generations"}`, {
     headers: { Authorization: `Bearer ${key}`, ...(!editing && { "Content-Type": "application/json" }) },
     body: editing ? form : JSON.stringify(fields),
   }, signal);
+  if (gateway && body.model !== gateway.image) throw new ImageProviderFailure(status, "model_mismatch");
   return { status, bytes: decodedImage(records(body.data)[0]?.b64_json, status) };
 }
 
@@ -114,18 +117,22 @@ export async function creativePicture(options: PictureOptions) {
   signal.throwIfAborted();
   if (isDemo()) return demoPicture(options);
 
-  const key = apiKey(provider);
+  const gateway = provider === "openai" ? magpie() : undefined;
+  const key = gateway?.key ?? apiKey(provider);
   const label = provider === "gemini" ? "Gemini" : "OpenAI";
   if (!key) throw new OpsError(`请配置 ${label} 服务密钥`);
   let responseStatus: number | null = null;
   try {
-    const { status, bytes } = await (provider === "gemini" ? geminiPicture(options, key) : openAiPicture(options, key));
+    const { status, bytes } = await (provider === "gemini" ? geminiPicture(options, key) : openAiPicture(options, key, gateway));
     responseStatus = status;
     signal.throwIfAborted();
     const image = sharp(bytes, { limitInputPixels: 24_000_000 });
     const meta = await image.metadata();
-    // Permit small alignment differences in native image dimensions, never a different poster format.
-    if (!meta.width || !meta.height || Math.abs(meta.width / meta.height - 0.75) > 0.0075) {
+    // Magpie may return a different native canvas. Preserve the entire composition.
+    if (gateway?.image === "codex/gpt-image-2" && meta.width && meta.height && Math.min(meta.width, meta.height) >= 512
+        && ["png", "webp", "jpeg"].includes(meta.format ?? "") && Math.abs(meta.width / meta.height - 0.75) > 0.0075) {
+      image.rotate().resize(1536, 2048, { fit: "contain", background: "#eeeeee" });
+    } else if (!meta.width || !meta.height || Math.abs(meta.width / meta.height - 0.75) > 0.0075) {
       throw new Error("Unexpected image aspect ratio");
     }
     const png = await image.png().toBuffer();

@@ -86,3 +86,28 @@ export async function boundedJson(response: Response, limit: number): Promise<un
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
+
+// A partially configured gateway must never fall back to a provider credential.
+export function magpie() {
+  const { MAGPIE_BASE_URL, MAGPIE_CONTENT_MODEL, MAGPIE_IMAGE_MODEL, MAGPIE_API_KEY } = process.env;
+  if (isDemo() || ![MAGPIE_BASE_URL, MAGPIE_CONTENT_MODEL, MAGPIE_IMAGE_MODEL, MAGPIE_API_KEY].some(v => v?.trim())) return;
+  const url = MAGPIE_BASE_URL && httpUrl(MAGPIE_BASE_URL);
+  if (!url || url.search || url.hash || !/\/v1\/?$/.test(url.pathname) ||
+      (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]", "host.docker.internal"].includes(url.hostname))) {
+    throw new OpsError("请检查 Magpie 网关地址");
+  }
+  const key = MAGPIE_API_KEY?.trim();
+  const text = MAGPIE_CONTENT_MODEL?.trim();
+  const image = MAGPIE_IMAGE_MODEL?.trim();
+  const route = /^[\w.-]+\/[\w.-]+$/;
+  if (!key || !text || !image || !route.test(text) || !route.test(image)) {
+    throw new OpsError("请检查 Magpie 网关密钥和模型路由");
+  }
+  const base = url.href.replace(/\/$/, "");
+  const transport: typeof fetch = (input, init) => {
+    const target = input instanceof Request ? input.url : String(input);
+    if (target !== base + "/responses") throw new OpsError("Magpie 文字模型地址不匹配");
+    return fetch(input, { ...init, redirect: "error" });
+  };
+  return { base, key, text, image, transport };
+}
