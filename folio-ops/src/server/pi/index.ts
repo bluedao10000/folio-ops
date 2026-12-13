@@ -25,7 +25,7 @@ const defaultSystem = `你是 Folio 时光的视觉艺术指导，协助编辑�
 const actionDirectives: Record<Action, string> = {
   pack: "制作新包，顺序调用 folio_get_episode_hooks、generate_creative_meme、render_slide2_chat。生成图 2 时一并提交标题和正文。每一步等上一步成功后再调用。",
   edit: "只修订当前焦点包的图 1。请用 edit_creative_meme，编辑要求写入 editInstruction。",
-  polish: "润色选中的原文，只输出可直接替换选中文字的成稿。保留原文其余部分，替换后的完整标题最多 20 字且为一行，完整正文最多 90 字且为两到三句。输出纯文本。",
+  polish: "润色选中的原文，只输出可直接替换选中文字的成稿。保留原文其余部分，替换后的完整标题最多 20 字且为一行，正文最多 90 字且为两到三句，文末可另附最多 5 个用空格分隔的 #话题。输出纯文本。",
   records: "使用 manage_packs。查询用 query。遇到明确的状态变更请求，从编辑指令提取目标和筛选范围，用 preview。编辑提到已知作品时，用 workSlug 筛选。缺少必要范围时请编辑补充。",
   insights: "用 manage_packs 的 insights 查询实际漏斗数据。优先对照封面构图和开聊率，以有足够点击的已同步样本为依据。",
   publish: "用 manage_packs 的 preview 给当前焦点包生成 PUBLISHED 待确认计划。使用编辑提交的外部帖子链接。",

@@ -409,6 +409,14 @@ test("supporting copy limits count characters and sentences independently of the
   assert(!copyTitle.safeParse("一行\n两行").success);
   assert(copyBody.safeParse(`${"字".repeat(44)}。${"字".repeat(44)}？`).success);
   assert(!copyBody.safeParse(`${"字".repeat(45)}。${"字".repeat(44)}？`).success);
+  const tags = "#追番 #悬疑 #推理 #角色 #动漫";
+  const prose = "风".repeat(81) + "。起风了。谁来了？";
+  assert.equal([...prose].length, 90);
+  assert.equal(copyBody.parse(prose + tags), prose + tags);
+  assert(!copyBody.safeParse(prose + "啊" + tags).success);
+  assert(!copyBody.safeParse(prose + tags + " #超限").success);
+  assert(!copyBody.safeParse(prose + "#https://example.org").success);
+  assert(!copyBody.safeParse("一句。" + tags).success);
   assert(!copyBody.safeParse("一句。").success);
   assert(!copyBody.safeParse("一句。两句。三句。四句。").success);
   assert(!copyBody.safeParse("有人开口了。去 https://www.codeiy.com/ 试聊。").success);

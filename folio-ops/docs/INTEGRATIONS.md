@@ -10,7 +10,7 @@
 
 - 编辑本轮选择一家模型服务。默认 OpenAI 为 gpt-5 与 gpt-image-2，Gemini 为 gemini-3.1-pro-preview 与 gemini-nano-banana-3。部署前核实账号能访问这些模型及其参数。可用 OPS_OPENAI_MODEL、OPS_GEMINI_MODEL 与对应的 OPS_*_IMAGE_MODEL 覆盖 ID。缺少凭据或模型不可用会报错，系统不会跨供应商重试。
 - Gemini 原生 generateContent 请求使用 HIGH、2K、3:4。OpenAI 使用 1536×2048、high、PNG。参考图从已保存的私有素材读取。sharp 解码检查返回的图像并转存 PNG。上游异常时 stderr 只记录提供商、HTTP 状态及白名单内的错误码或本地分类，网络错误的状态为 null。
-- 图 2 由 Chromium 渲染为 1080×1440。短标题一行，最多 20 字，正文两到三句，合计最多 90 字，试聊深链另附。会话结束前写回 PostgreSQL，遇到并发冲突时等待上一轮结束再重试。
+- 图 2 由 Chromium 渲染为 1080×1440。短标题一行，最多 20 字，正文两到三句，合计最多 90 字。文末可另附最多 5 个以空格分隔的 #话题，每个最多 20 字，标签不计入正文的字数和句数，试聊深链另附。会话结束前写回 PostgreSQL，遇到并发冲突时等待上一轮结束再重试。
 - 生产镜像包含中文字体和 Pi 创作指南。同机开发可从应用目录直接使用 DATABASE_URL、R2 与 CHROMIUM_PATH。演示启动器自动清空线上配置。
 
 ## 取材和试演

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { copyProse } from "../copy";
 import { providers, visualStyles } from "../../contracts/ops-types";
 
 export const uuid = z.uuid().transform(value => value.toLowerCase());
@@ -25,10 +26,12 @@ const copyText = (max: number) => z.string().trim().refine(value => {
   return length > 0 && length <= max && !/[\r\n\u2028\u2029\0]|https?:\/\/|\?explore=/iu.test(value);
 });
 export const copyTitle = copyText(20).describe("一行简体中文标题，最多 20 个字符。");
-export const copyBody = copyText(90).refine(value => {
-  const sentences = value.split(/[。！？!?]+|\.(?=\s|$)/u).filter(part => /[\p{L}\p{N}]/u.test(part));
+export const copyBody = copyText(200).refine(value => {
+  const prose = copyProse(value);
+  if (!prose) return false;
+  const sentences = prose.split(/[。！？!?]+|\.(?=\s|$)/u).filter(part => /[\p{L}\p{N}]/u.test(part));
   return sentences.length >= 2 && sentences.length <= 3;
-}).describe("2 至 3 句当集冲突引子，最多 90 个字符，不含深链。");
+}).describe("正文 2 至 3 句，最多 90 字，不含深链。末尾可另附最多 5 个用空格分隔的 #话题，每个最多 20 字。");
 
 const packStatus = z.enum(["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"]);
 const visualStyle = z.enum(visualStyles);

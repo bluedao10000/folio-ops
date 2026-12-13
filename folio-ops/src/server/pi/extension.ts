@@ -58,10 +58,12 @@ function businessTool<K extends ToolName>(
         turn.options.signal.throwIfAborted();
         const parsed = toolInputs[name].safeParse(rawInput);
         if (!parsed.success) {
-          const invalidCopy = name === "render_slide2_chat" && parsed.error.issues.some(issue =>
-            issue.path[0] === "title" || issue.path[0] === "copyBody");
-          throw new OpsError(invalidCopy ? "标题须为一行且最多 20 字，正文须为两到三句且最多 90 字，深链单独生成"
-            : "工具参数无效，请检查范围和必填字段");
+          if (name === "render_slide2_chat") {
+            const fields = parsed.error.issues.map(issue => issue.path[0]);
+            if (fields.includes("title")) throw new OpsError("标题须为一行且最多 20 字，请只修订标题并重试图 2");
+            if (fields.includes("copyBody")) throw new OpsError("正文须为两到三句且最多 90 字，不含深链。文末可另附最多 5 个 #话题，用空格分隔。请只修订配文并重试图 2");
+          }
+          throw new OpsError("工具参数无效，请检查范围和必填字段");
         }
         const result = await execute(parsed.data as ToolInputs[K], signal);
         const details = await resultForModel(result);
@@ -85,7 +87,7 @@ export const folioOpsExtension = (turn: CampaignTurn): ExtensionFactory => pi =>
     "使用本轮选定的模型生态和构图精修当前封面，保存为派生草稿。assetId 用当前包图 1 的 UUID。当前封面自动作为首张图，仅在需要时从 coverReferences 选最多 3 个其他 assetId 填入 referenceImages。",
     (input, signal) => turn.edit(input, signal)));
   pi.registerTool(businessTool(turn, "render_slide2_chat",
-    "把新海报、真实角色试聊、配文和独立追踪深链保存为草稿。使用已读取的角色。标题一行且不超过 20 字，正文两到三句且不超过 90 字。",
+    "把新海报、真实角色试聊、配文和独立追踪深链保存为草稿。使用已读取的角色。标题一行且不超过 20 字，正文两到三句且不超过 90 字。文末可另附最多 5 个用空格分隔的 #话题。",
     (input, signal) => turn.render(input, signal)));
   pi.registerTool(businessTool(turn, "manage_packs",
     "query 按作品、状态、构图、渠道等条件查图文包。insights 查询真实转化漏斗。preview 需要编辑明确要求定稿、登记发布或归档，返回待确认方案。登记发布需要选中图文包并提供实际帖子链接。查询全部记录可用空对象筛选。",

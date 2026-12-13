@@ -160,6 +160,11 @@ test("validates compact drafts, links and stored media before saving", async () 
   }), hasStatus(404));
   assert.deepEqual(await db.store.list(), []);
 
+  const tagged = "风".repeat(90) + "#话题 #线索";
+  const taggedPack = await draft("draft-tagged", "风声");
+  const savedTags = await db.store.saveDraft({ ...taggedPack, assets: taggedPack.assets.map(asset =>
+    asset.slot === "social_copy" ? { ...asset, copyBody: tagged } : asset) });
+  assert.equal(savedTags.assets[2].copyBody, tagged);
   const saved = await db.store.saveDraft(withCopy({ copyBody: "风".repeat(90) }));
   assert.equal(saved.assets[2].copyBody, "风".repeat(90));
   assert.equal(saved.visualStyle, "clue_board");

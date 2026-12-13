@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { copyProse } from "../copy";
 import { providers, type Asset, type Pack, type PackChange, type PackFilters } from "../../contracts/ops-types";
 import { inTransaction, pool, requireDatabase, type Database } from "./postgres";
 import { canUpdatePackStatus, channels, httpUrl, mediaUrl, OpsError, packChangesRequest, packFilters, parseOps, slug, text, uuid, visualStyle } from "./validation";
@@ -133,7 +134,7 @@ export async function getPack(id: string): Promise<Pack | null> {
 
 const shortTitle = z.string().refine((value) => !/[\n\r\u000b\u000c\u0085\u2028\u2029]/u.test(value))
   .pipe(text(40)).refine((value) => [...value].length <= 20);
-const shortBody = text(180).refine((value) => [...value].length <= 90);
+const shortBody = text(400).refine(value => [...value].length <= 90 || Boolean(copyProse(value)));
 
 const draftSchema = z.object({
   id: uuid,
