@@ -101,6 +101,8 @@ async function writeR2(r2: R2Config, id: string, bytes: Buffer<ArrayBuffer>): Pr
     method: "PUT",
     body: bytes,
     headers: {
+      // Next reconstructs a signed Request with a stream body. R2 rejects chunked PUTs.
+      "content-length": String(bytes.byteLength),
       "content-type": "image/png",
       "if-none-match": "*",
       "x-amz-content-sha256": createHash("sha256").update(bytes).digest("hex"),
@@ -110,6 +112,7 @@ async function writeR2(r2: R2Config, id: string, bytes: Buffer<ArrayBuffer>): Pr
   if (response.status === 412) {
     if (!bytes.equals(await readR2(r2, id))) throw conflict();
   } else if (!response.ok) {
+    console.warn("[folio-ops] R2 PUT rejected", { status: response.status, objectId: id });
     throw unavailable();
   }
 }

@@ -75,7 +75,11 @@ test("the R2 adapter signs private PNG requests and preserves object immutabilit
       assert.equal(request.headers.get("if-none-match"), "*");
       assert.match(request.headers.get("x-amz-content-sha256") ?? "", /^[a-f0-9]{64}$/);
       if (uploaded) return new Response(null, { status: 412 });
-      uploaded = Buffer.from(await request.arrayBuffer());
+      const forwarded = new Request(request.url, {
+        method: "PUT", headers: request.headers, body: request.body, duplex: "half",
+      } as RequestInit);
+      uploaded = Buffer.from(await forwarded.arrayBuffer());
+      assert.equal(forwarded.headers.get("content-length"), String(uploaded.byteLength));
       return new Response(null);
     }
     if (request.method === "HEAD") {
