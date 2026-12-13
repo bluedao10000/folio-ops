@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { timeouts } from "../timeouts";
 import { demoPoster, demoPosterCss } from "./demo-poster";
 import sharp from "sharp";
 import { launchBrowser } from "../browser";
 import type { Hooks, Provider, VisualStyle } from "../../contracts/ops-types";
-import { apiKey, boundedJson, imageModel, isDemo, magpie, OpsError, upstreamSignal } from "./config";
+import { apiKey, appRoot, boundedJson, imageModel, isDemo, magpie, OpsError, upstreamSignal } from "./config";
 import { record, records, shortText } from "./validation";
 
 const pngLimit = 16 * 1024 * 1024;
@@ -196,34 +198,62 @@ function displayText(text: string, limit: number) {
   return escapeHtml(excerpt + (excerpt.length < text.trim().length ? "…" : ""));
 }
 
-export function renderChat(hooks: Hooks, question: string, answer: string, signal: AbortSignal) {
-  const bodyFont = Array.from(question).length <= 55 && Array.from(answer).length <= 105 ? 39 : 31;
-  const demo = isDemo() ? '<span class="demo">演示试聊</span>' : '<span class="demo">角色试聊</span>';
+export async function renderChat(hooks: Hooks, question: string, answer: string, signal: AbortSignal,
+  cover?: Uint8Array, followUp?: string) {
+  const plane = await readFile(join(appRoot(), "public/brand/folio-plane.svg"), "utf8");
+  const illustration = cover && await sharp(cover, { limitInputPixels: 24_000_000 })
+    .resize(1080, 540, { fit: "cover", position: "centre" }).jpeg({ quality: 92 }).toBuffer();
+  const backdrop = illustration ? `url(data:image/jpeg;base64,${illustration.toString("base64")})` : "none";
+  const length = Array.from(answer).length;
+  const qLength = Array.from(question).length;
+  const compact = qLength > 60 || length > 135;
+  const name = hooks.characterName;
+  const season = hooks.workSlug?.match(/-s(\d{1,2})-\d{4}$/)?.[1];
+  const episode = `${season ? "第 " + season + " 季 · " : ""}第 ${hooks.episode} 集`;
   return screenshot(`
-    <main><header><div class="brand"><i></i> FOLIO 时光</div>${demo}</header>
-    <section class="title"><div class="eyebrow">${displayText(hooks.workTitle, 52)} · 第 ${hooks.episode} 集</div>
-    <h1>${displayText(hooks.characterName, 16)}</h1></section>
-    <section class="chat"><div class="question"><p>${displayText(question, 95)}</p><b>你</b></div>
-    <div class="reply"><b>${escapeHtml(Array.from(hooks.characterName)[0] ?? "·")}</b><p>${displayText(answer, 210)}</p></div></section>
-    <footer><span><i></i> Folio 时光 · 进站和角色聊两轮</span><span>02 / 02</span></footer></main>`, `
-      body{background:#0b0e1a;color:#f7ecda}
-      main{height:100%;padding:78px 86px 68px;position:relative;background:radial-gradient(ellipse at top right,#292343 0,transparent 57%),repeating-linear-gradient(135deg,transparent 0,transparent 8px,#fff1 9px,transparent 10px)}
-      header,footer{display:flex;justify-content:space-between;align-items:center}
-      .brand{font-size:33px;font-weight:800;letter-spacing:2px}.brand i,footer i{display:inline-block;width:14px;height:14px;border-radius:50%;background:#ef8062}
-      .demo{border:1px solid #a67d65;border-radius:40px;padding:13px 24px;color:#f1bd9e;font-size:23px;letter-spacing:3px}
-      .title{padding:74px 0 37px;border-bottom:1px solid #3c3e60}
-      .eyebrow{color:#e7a58d;font-size:27px;letter-spacing:1px}
-      h1{font:800 105px "Noto Serif CJK SC","Songti SC",serif;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:9px 0 0;letter-spacing:6px}
-      .chat{display:grid;gap:28px;margin-top:44px}
-      .question,.reply{display:flex;align-items:flex-start;gap:18px}
-      .question{justify-content:flex-end}
-      p{white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;margin:0;border-radius:20px;max-width:790px;padding:23px 29px;font-size:${bodyFont}px;line-height:1.55}
-      .question p{-webkit-line-clamp:5;background:#733e33;color:#fff6ed;border-top-right-radius:4px}
-      .reply p{-webkit-line-clamp:9;background:#14182d;border:1px solid #4c4c70;border-top-left-radius:4px}
-      b{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:50%;background:#bf6b51;font-size:24px;color:#1c1512}
-      .reply b{background:#e7a880}
-      footer{position:absolute;left:86px;right:86px;bottom:62px;padding-top:28px;border-top:1px solid #3c3e60;font-size:24px;color:#d4b3a0}
-      footer i{width:9px;height:9px;margin-right:7px}
+    <main>
+      <section class="scene">
+        <header><div class="brand">${plane}Folio 时光</div><span>${isDemo() ? "演示试聊" : "角色试聊"}　 02 / 02</span></header>
+        <div class="cast">
+          <div class="show">${displayText(hooks.workTitle, 33)}</div>
+          <h1>${displayText(name, 16)}</h1>
+          <div class="episode">${episode}</div>
+        </div>
+      </section>
+      <article>
+        <section class="ask">
+          <label>读者提问</label><p>${displayText(question, 95)}</p>
+        </section>
+        <section class="answer">
+          <label>${displayText(name, 16)}</label><p>${displayText(answer, 210)}</p>
+        </section>
+      </article>
+      <footer><div>${followUp ? "接着问" : "继续对话"}<span>codeiy.com</span></div>
+        <strong>${followUp ? displayText(followUp, 40) : "去二次元百科，和" + displayText(name, 12) + "聊聊你的猜想"}</strong>
+      </footer>
+    </main>`, `
+    body{background:#102622;color:#f9f2dd}
+    main{height:100%;display:grid;grid-template-rows:536px 1fr 200px}
+    .scene{position:relative;background:linear-gradient(90deg,rgba(7,24,22,.94),rgba(9,24,22,.45) 48%,transparent 89%),linear-gradient(0deg,#0b211fe6,transparent 38%,transparent 65%,#071714b8),${backdrop} center/cover}
+    header,.brand,footer div,label{display:flex;align-items:center}
+    header{justify-content:space-between;padding:42px 68px 0;font-size:25px;letter-spacing:2px;text-shadow:0 1px 6px #101915}
+    .brand{gap:13px;font-size:36px;font-weight:700;letter-spacing:0}.brand svg{width:68px;height:68px}
+    .cast{position:absolute;bottom:54px;left:76px;width:920px;text-shadow:0 2px 14px #051411}
+    .show{font:600 35px "Noto Serif CJK SC",serif;letter-spacing:3px}
+    h1{font:900 ${Array.from(name).length <= 7 ? 112 : 54}px/1.32 "Noto Serif CJK SC",serif;letter-spacing:2px;margin:9px 0}
+    .episode{color:#ffda96;font-size:28px;letter-spacing:3px}
+    article{background:linear-gradient(110deg,#fffbef,#f4eddb);color:#142e2b;display:flex;flex-direction:column;justify-content:space-evenly;padding:0 76px;border-top:6px solid #d4ae71;min-height:0}
+    label{color:#a5432c;font-size:27px;line-height:1.2;letter-spacing:3px;font-weight:700;gap:20px}
+    label:before{content:"";width:12px;height:12px;transform:rotate(45deg);background:currentColor}
+    label:after{content:"";flex:1;height:1px;background:#c5bcaa}
+    .answer label{color:#28665c}
+    p,strong{overflow-wrap:anywhere;margin:16px 0 0;line-height:1.48;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+    p{font-size:${compact ? 30 : qLength > 40 ? 37 : 44}px;font-weight:550;-webkit-line-clamp:4}
+    .answer p{font-family:"Noto Serif CJK SC",serif;font-weight:750;font-size:${compact ? 28 : length > 90 ? 34 : length > 60 ? 41 : 48}px;-webkit-line-clamp:7}
+    footer{padding:28px 76px 0;background:linear-gradient(110deg,#102c28,#173f38)}
+    footer div{color:#f8c984;font-size:26px;letter-spacing:3px;justify-content:space-between}
+    footer span{color:#bdcfc2;letter-spacing:1px;font-size:24px}
+    strong{margin-top:9px;font-weight:550;font-size:35px;-webkit-line-clamp:2}
   `, signal);
 }
 

@@ -432,3 +432,15 @@ test("image tools accept only asset UUID references within each image count", ()
   assert(!toolInputs.edit_creative_meme.safeParse({ ...edit, referenceImages: ids.slice(0, 4) }).success);
   assert(!toolInputs.edit_creative_meme.safeParse({ ...edit, referenceImages: [`https://example.test/${ids[0]}`] }).success);
 });
+
+test("the optional follow-up stays separate from the actual roleplay question", () => {
+  const input = { workSlug: "drama", chapterSlug: "episode-9", characterSlug: "lead",
+    hookPrompt: "你为什么买下它？", title: "这包药从哪来", copyBody: "他连用法都不知道。谁告诉他这是药？" };
+  const schema = toolInputs.render_slide2_chat;
+  assert.equal(schema.parse(input).followUp, undefined);
+  const followUp = "你会先问谁？";
+  assert.deepEqual(schema.parse({ ...input, followUp }), { ...input, followUp });
+  for (const value of ["问".repeat(41), "https://example.org", "问题\n答案"]) {
+    assert(!schema.safeParse({ ...input, followUp: value }).success);
+  }
+});

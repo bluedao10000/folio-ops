@@ -67,7 +67,7 @@ export interface ToolInputs {
   folio_get_episode_hooks: EpisodeRef;
   generate_creative_meme: {prompt:string; aspectRatio:"3:4"; referenceImages?:string[]};
   edit_creative_meme: {assetId:string; editInstruction:string; referenceImages?:string[]};
-  render_slide2_chat: EpisodeRef & {characterSlug:string; hookPrompt:string; title:string; copyBody:string};
+  render_slide2_chat: EpisodeRef & {characterSlug:string; hookPrompt:string; title:string; copyBody:string; followUp?:string};
   manage_packs: {action:"query"|"preview"|"insights"; filters:PackFilters; status?:PackChange["status"]; externalPostUrl?:string};
 }
 export interface ToolOutputs {

@@ -278,7 +278,8 @@ export class CampaignTurn {
     const draft = this.draft({ workSlug, chapterSlug, workTitle, episode, characterSlug, characterName },
       input.title, hookPrompt, true, [asset, chat, copy]);
     const answer = await roleplayReply(hooks, hookPrompt, signal);
-    const screenshot = await renderChat(hooks, hookPrompt, answer, signal);
+    const cover = bytes ?? await objects.get(mediaObjectId(asset.mediaUrl));
+    const screenshot = await renderChat(hooks, hookPrompt, answer, signal, cover, input.followUp);
     signal.throwIfAborted();
     [asset.mediaUrl, chat.mediaUrl] = await Promise.all([
       bytes ? objects.put(asset.id, bytes) : asset.mediaUrl, objects.put(chatAssetId, screenshot),

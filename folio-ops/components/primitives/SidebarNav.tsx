@@ -20,7 +20,7 @@ export function SidebarNav({
   return (
     <aside className={`ops-sidebar ops-window${collapsed ? " is-collapsed" : ""}`} aria-label="Folio Ops 工作视图">
       <div className="ops-sidebar-brand">
-        <span className="ops-monogram" aria-hidden="true">F</span>
+        <span className="ops-monogram" aria-hidden="true" />
         <div className="ops-sidebar-copy"><strong>Folio Ops</strong><small>时光视觉工作台</small></div>
         <button type="button" className="ops-icon-button ops-sidebar-toggle" onClick={onToggle}
           aria-label={collapsed ? "展开侧栏" : "收起侧栏"} aria-expanded={!collapsed} title={collapsed ? "展开侧栏" : "收起侧栏"}>

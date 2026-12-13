@@ -96,17 +96,10 @@ body {
 }
 .ops-sidebar-brand { display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 4px 9px; border-bottom: 1px solid var(--line); }
 .ops-monogram {
-  display: grid;
-  flex: 0 0 29px;
-  width: 29px;
-  height: 29px;
-  place-items: center;
-  border-radius: 8px;
-  color: oklch(0.93 0.066 270);
-  background: linear-gradient(140deg, oklch(0.225 0.043 264) 18%, oklch(0.49 0.168 257));
-  font-size: 15px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px oklch(1 0 0 / .08);
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  background: url("/brand/folio-plane.svg") center/contain no-repeat;
 }
 .ops-sidebar-copy { min-width: 0; white-space: nowrap; }
 .ops-sidebar-brand strong, .ops-sidebar-brand small { display: block; line-height: 1.3; }

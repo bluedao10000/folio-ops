@@ -68,6 +68,7 @@ export const toolInputs = {
   }),
   render_slide2_chat: episodeRef.extend({
     characterSlug: sceneSlug, hookPrompt: text(600), title: copyTitle, copyBody,
+    followUp: copyText(40).optional().describe("给读者的下一问，最多 40 字。紧扣本集的另一条具体线索，不替角色作答。"),
   }),
   manage_packs: z.strictObject({
     action: z.enum(["query", "preview", "insights"]),
