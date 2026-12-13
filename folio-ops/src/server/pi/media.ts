@@ -218,11 +218,8 @@ export async function typeset(base: Uint8Array, episode: Pick<Hooks, "workSlug"|
 }
 
 export async function renderChat(hooks: Hooks, question: string, answer: string, signal: AbortSignal,
-  cover?: Uint8Array, followUp?: string) {
+  followUp?: string) {
   const plane = await readFile(join(appRoot(), "public/brand/folio-plane.svg"), "utf8");
-  const illustration = cover && await sharp(cover, { limitInputPixels: 24_000_000 })
-    .resize(1080, 540, { fit: "cover", position: "centre" }).jpeg({ quality: 92 }).toBuffer();
-  const backdrop = illustration ? `url(data:image/jpeg;base64,${illustration.toString("base64")})` : "none";
   const length = Array.from(answer).length;
   const qLength = Array.from(question).length;
   const compact = qLength > 60 || length > 135;
@@ -231,48 +228,38 @@ export async function renderChat(hooks: Hooks, question: string, answer: string,
   const episode = `${season ? "第 " + season + " 季 · " : ""}第 ${hooks.episode} 集`;
   return screenshot(`
     <main>
-      <section class="scene">
-        <header><div class="brand">${plane}Folio 时光</div><span>${isDemo() ? "演示试聊" : "角色试聊"}　 02 / 02</span></header>
-        <div class="cast">
-          <div class="show">${displayText(hooks.workTitle, 33)}</div>
-          <h1>${displayText(name, 16)}</h1>
-          <div class="episode">${episode}</div>
-        </div>
+      <header>${plane}Folio 时光 <small>${isDemo() ? "演示试聊" : "角色试聊"}　02 / 02</small></header>
+      <section>
+        <div class="context">${displayText(hooks.workTitle, 19)}　${episode}</div>
+        <p class="reader">${displayText(question, 95)}</p>
+        <div class="speaker">${plane}<b>${displayText(name, 16)}</b><em>角色演绎</em></div>
+        <p class="reply">${displayText(answer, 210)}</p>
       </section>
-      <article>
-        <section class="ask">
-          <label>读者提问</label><p>${displayText(question, 95)}</p>
-        </section>
-        <section class="answer">
-          <label>${displayText(name, 16)}</label><p>${displayText(answer, 210)}</p>
-        </section>
-      </article>
-      <footer><div>${followUp ? "接着问" : "继续对话"}<span>codeiy.com</span></div>
-        <strong>${followUp ? displayText(followUp, 40) : "去二次元百科，和" + displayText(name, 12) + "聊聊你的猜想"}</strong>
+      <footer>
+        ${followUp ? `<small>接着聊</small><p class="next">${displayText(followUp, 40)}</p>` : ""}
+        <div class="composer">想对${displayText(name, 12)}说什么？<strong>↑</strong></div>
+        <aside>AI 角色试聊<span>codeiy.com</span></aside>
       </footer>
     </main>`, `
-    body{background:#102622;color:#f9f2dd}
-    main{height:100%;display:grid;grid-template-rows:536px 1fr 200px}
-    .scene{position:relative;background:linear-gradient(90deg,rgba(7,24,22,.94),rgba(9,24,22,.45) 48%,transparent 89%),linear-gradient(0deg,#0b211fe6,transparent 38%,transparent 65%,#071714b8),${backdrop} center/cover}
-    header,.brand,footer div,label{display:flex;align-items:center}
-    header{justify-content:space-between;padding:42px 68px 0;font-size:25px;letter-spacing:2px;text-shadow:0 1px 6px #101915}
-    .brand{gap:13px;font-size:36px;font-weight:700;letter-spacing:0}.brand svg{width:68px;height:68px}
-    .cast{position:absolute;bottom:54px;left:76px;width:920px;text-shadow:0 2px 14px #051411}
-    .show{font:600 35px "Noto Serif CJK SC",serif;letter-spacing:3px}
-    h1{font:900 ${Array.from(name).length <= 7 ? 112 : 54}px/1.32 "Noto Serif CJK SC",serif;letter-spacing:2px;margin:9px 0}
-    .episode{color:#ffda96;font-size:28px;letter-spacing:3px}
-    article{background:linear-gradient(110deg,#fffbef,#f4eddb);color:#142e2b;display:flex;flex-direction:column;justify-content:space-evenly;padding:0 76px;border-top:6px solid #d4ae71;min-height:0}
-    label{color:#a5432c;font-size:27px;line-height:1.2;letter-spacing:3px;font-weight:700;gap:20px}
-    label:before{content:"";width:12px;height:12px;transform:rotate(45deg);background:currentColor}
-    label:after{content:"";flex:1;height:1px;background:#c5bcaa}
-    .answer label{color:#28665c}
-    p,strong{overflow-wrap:anywhere;margin:16px 0 0;line-height:1.48;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
-    p{font-size:${compact ? 30 : qLength > 40 ? 37 : 44}px;font-weight:550;-webkit-line-clamp:4}
-    .answer p{font-family:"Noto Serif CJK SC",serif;font-weight:750;font-size:${compact ? 28 : length > 90 ? 34 : length > 60 ? 41 : 48}px;-webkit-line-clamp:7}
-    footer{padding:28px 76px 0;background:linear-gradient(110deg,#102c28,#173f38)}
-    footer div{color:#f8c984;font-size:26px;letter-spacing:3px;justify-content:space-between}
-    footer span{color:#bdcfc2;letter-spacing:1px;font-size:24px}
-    strong{margin-top:9px;font-weight:550;font-size:35px;-webkit-line-clamp:2}
+    main{height:100%;padding:0 60px 40px;background:#0b0e1a;color:#f4f6ff;display:flex;flex-direction:column}
+    header,.speaker,.composer,aside{display:flex;align-items:center;gap:20px}
+    header{height:144px;font-size:46px;font-weight:700;border-bottom:2px solid #262d43}
+    svg{width:68px;height:68px;flex:none}
+    small,aside,.context{font-size:31px;color:#b3bfda;font-weight:400}
+    small,span,strong{margin-left:auto}
+    section{padding-top:44px}
+    .context{color:#b3bfda;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    p{margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+    .reader{width:fit-content;max-width:88%;margin:42px 0 44px auto;background:#20334c;border-radius:48px 48px 10px 48px;padding:28px 40px;font-size:${compact ? 32 : 44}px;line-height:1.52;-webkit-line-clamp:5}
+    .speaker{font-size:40px}
+    .speaker svg{width:58px;height:58px}
+    em{font-size:28px;color:#ff94bf;font-style:normal}
+    .reply{margin-top:20px;font-size:${compact ? 34 : length > 80 ? 40 : 48}px;line-height:1.65;-webkit-line-clamp:5}
+    footer{margin-top:auto;padding-top:22px}
+    .next{color:#8dd1ff;font-size:36px;margin:12px 0 30px;line-height:1.45;-webkit-line-clamp:2}
+    .composer{background:#151b2f;border:2px solid #303b57;color:#a8b5d2;border-radius:62px;padding:15px 18px 15px 42px;font-size:38px}
+    strong{background:#ff8fb8;border-radius:50%;text-align:center;color:#151427;width:90px;line-height:90px;font-size:55px}
+    aside{margin-top:24px;font-size:28px}
   `, signal);
 }
 

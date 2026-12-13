@@ -27,13 +27,14 @@ interface TurnOptions {
   signal: AbortSignal;
 }
 
-function makeLink(pack: Pick<Pack, "id" | "workSlug" | "chapterSlug" | "hookPrompt">, channel: Channel): PackLink {
+function makeLink(pack: Pick<Pack, "id" | "workSlug" | "chapterSlug" | "hookPrompt">, channel: Channel, scene?: string): PackLink {
   const destination = new URL(`/work/${pack.workSlug}`, configuredUrl(process.env.PLAYER_ORIGIN, "PLAYER_ORIGIN"));
   const utmCampaign = `${pack.workSlug}-${pack.chapterSlug}`;
   destination.search = new URLSearchParams({
     explore: "1", chapter: pack.chapterSlug, prompt: pack.hookPrompt,
     utm_source: channel, utm_campaign: utmCampaign, utm_content: pack.id,
   }).toString();
+  if (scene) destination.searchParams.set("roleScene", scene);
   return {
     channel, utmCampaign, utmContent: pack.id, targetUrl: destination.href,
     clicks: 0, guestTurn1Users: 0, guestTurn2Users: 0, registeredUsers: 0,
@@ -287,7 +288,8 @@ export class CampaignTurn {
       ...newPack, title, assets, status: "DRAFT", version: 1, createdAt: new Date().toISOString(),
       selectedProvider: request.provider,
       selectedModel: hasNewImage ? `${model} + ${imageModel}` : model,
-      piSessionId: sessionId, link: makeLink(newPack, channel), visualStyle,
+      piSessionId: sessionId, link: makeLink(newPack, channel, this.hooks?.sceneId ||
+        (this.options.source?.link && new URL(this.options.source.link.targetUrl).searchParams.get("roleScene") || undefined)), visualStyle,
     };
   }
 
@@ -327,7 +329,7 @@ export class CampaignTurn {
       input.title, hookPrompt, true, [asset, chat, copy]);
     const answer = await roleplayReply(hooks, hookPrompt, signal);
     const cover = bytes ?? await objects.get(mediaObjectId(asset.mediaUrl));
-    const screenshot = await renderChat(hooks, hookPrompt, answer, signal, cover, input.followUp);
+    const screenshot = await renderChat(hooks, hookPrompt, answer, signal, input.followUp);
     signal.throwIfAborted();
     if (usesBase(this.visualStyle)) {
       if (!asset.mediaUrl) asset.mediaUrl = await objects.put(asset.id, cover);
