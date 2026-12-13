@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
-  styleLabels, type Artifact, type Asset, type Channel, type ChatRequest, type Emit, type Episode, type Hooks,
+  usesBase, styleLabels, type Artifact, type Asset, type Channel, type ChatRequest, type Emit, type Episode, type Hooks,
   type Pack, type PackLink, type ToolInputs, type VisualStyle,
 } from "../../contracts/ops-types";
 import { objects, store } from "../db";
 import { canUpdatePackStatus, OpsError as DatabaseError } from "../db/validation";
 import { externalPostUrl, selectedCopy, type Action } from "./actions";
 import { configuredUrl, OpsError } from "./config";
+import { baseFor, library, rememberBase, selectReferences } from "./references";
 import { directCover } from "./delivery";
 import { getHooks, roleplayReply } from "./knowledge";
-import { creativePicture, renderChat } from "./media";
+import { creativePicture, renderChat, typeset } from "./media";
 import { copyBody, copyTitle, coverReferenceLimit, uuid } from "./validation";
 
 interface TurnOptions {
@@ -46,13 +47,20 @@ function mediaObjectId(mediaUrl: string | undefined) {
 }
 
 const composition: Record<VisualStyle, string> = {
+  original: "以第一张截图为底图，画面宽度铺满，只向上下自然扩边。严格保留原有脸型、眼睛颜色、发型、服饰、表情、视线和姿势。延续原有线条、色块、光线和背景，勿重画脸，勿加动作、道具、人物、特效或写实纹理。",
+  scene: "沿用参考图人物相貌、服装和原作画风，描绘一个符合剧情的自然瞬间，不夸张表演。",
+  free: "按编辑要求自由构图。",
   diagonal_split: "用锐利斜线切开两个镜头。大格用全景交代人群、空间和环境氛围，小格贴近暗处的眼神、指尖或反常道具。让透视沿接缝延伸。",
   micro_expression: "让表情替角色说出心里话。极近景抓住眼神避让、嘴角强忍的笑或按住杯沿的指尖，半张脸吃到侧光，虚焦处留给标题。",
   contrast_comic: "上下两格形成动作反差，保留同一道具或视线接续，分别使用暖硬光和冷柔光。",
   clue_board: "中心放一件关键道具，周围用边缘虚焦的人脸、纸张与细红线串联线索，留白处只放标题。",
 };
 
-function posterPrompt(description: string, style: VisualStyle) {
+function posterPrompt(description: string, style: VisualStyle, editing = false) {
+  if (usesBase(style)) return [
+    composition[style], style === "original" && !editing ? "" : description,
+    "竖版 3:4。保持脸部在中段，底部留出自然背景。只生成无字底图，禁止标题、字幕、标志和水印。",
+  ].filter(Boolean).join("\n");
   const headline = description.match(/“([^”\r\n]+)”|"([^"\r\n]+)"/u)?.slice(1).find(Boolean)?.trim();
   if (!headline || Array.from(headline).length > 18) {
     throw new OpsError("封面提示词须用双引号标出不超过 18 字的入图标题");
@@ -60,7 +68,7 @@ function posterPrompt(description: string, style: VisualStyle) {
   return [
     description,
     `按编辑选定的 3:4 构图「${styleLabels[style]}」执行。${composition[style]}`,
-    `用电影级的冷暖主光碰撞刻画鲜活表情，保住暗部的皮肤、织物和磨损材质细节。标题只写“${headline}”，用粗犷手写漫画字，重点词下划一道朱红色 #E5484D 手绘线，避开眼睛和动作。`,
+    `标题只写“${headline}”，字体符合画面风格，避开人物眼睛。`,
   ].join("\n");
 }
 
@@ -95,6 +103,7 @@ export class CampaignTurn {
   private hooks?: Hooks;
   private creative?: { asset: Asset; bytes?: Uint8Array };
   private completeDelivery?: () => Promise<void>;
+  private selectedIds: string[] = [];
   private deliveryScope?: string;
   private creativeAttempted = false;
   private mediaCalls = 0;
@@ -151,7 +160,7 @@ export class CampaignTurn {
   }
 
   async referenceChoices(workSlug: string) {
-    if (this.options.request.regenerate) return [];
+    if (usesBase(this.visualStyle) || this.options.request.regenerate) return [];
     const references = await this.coverReferences(workSlug);
     return references.map(({ objectId: _objectId, ...choice }) => choice);
   }
@@ -170,12 +179,50 @@ export class CampaignTurn {
     return [...objectIds];
   }
 
+  private async visualSources(subject: Pick<Episode, "workSlug"|"chapterSlug"|"characterSlug">, original?: Asset) {
+    const ids = this.options.request.referenceIds ?? [];
+    const source = this.options.request.regenerate
+      ? this.options.source?.assets.find(a => a.slot === "slide_1_meme") : original;
+    const prior = source && await baseFor(mediaObjectId(source.mediaUrl));
+    const preferred = ids.length ? ids : prior?.reference_ids ?? [];
+    const choices = preferred.length || this.visualStyle !== "free" ? await library(subject, preferred) : [];
+    const selected = selectReferences(choices, preferred, this.visualStyle !== "free");
+    this.selectedIds = selected;
+    if (original && prior && !ids.length && (selected.length === 0 || prior.reference_ids.length)) return [prior.base_id, ...selected.slice(0,3)];
+    if (original && !selected.length) return [mediaObjectId(original.mediaUrl)];
+    return selected;
+  }
+
+  private async compose(asset: Asset, draft: Pack, base: string, signal: AbortSignal, ids = this.selectedIds) {
+    const layout = this.options.request.layout ?? "notes";
+    const bytes = await typeset(await objects.get(base), draft, draft.title, layout, signal);
+    signal.throwIfAborted();
+    asset.id = randomUUID();
+    asset.mediaUrl = await objects.put(asset.id, bytes);
+    await rememberBase(asset.id, base, ids, layout);
+  }
+
+  async retype(title: string) {
+    const { source, signal } = this.options;
+    if (!source || !copyTitle.safeParse(title).success) throw new OpsError("请选中草稿并输入最多20字的单行标题");
+    const assets = this.deriveAssets(source);
+    const cover = assets.find(a => a.slot === "slide_1_meme")!;
+    const prior = await baseFor(mediaObjectId(cover.mediaUrl));
+    if (!prior) throw new OpsError("旧海报没有无字底图，请先用新模式出图");
+    assets.find(a => a.slot === "social_copy")!.copyTitle = title;
+    const draft = this.derivePack(source, title, false, assets);
+    draft.selectedModel = source.selectedModel;
+    draft.selectedProvider = source.selectedProvider;
+    await this.compose(cover, draft, prior.base_id, signal, prior.reference_ids);
+    await this.save(draft, signal);
+  }
+
   private async cover(asset: Asset, workSlug: string, prompt: string, references: string[], signal: AbortSignal, editing = false) {
     const { request, sessionId, source } = this.options;
     if (request.provider === "openai") {
       const scope = JSON.stringify([sessionId, request.message, request.packId, request.regenerate ?? false,
         this.channel, this.visualStyle, workSlug, this.hooks?.chapterSlug ?? source?.chapterSlug,
-        this.hooks?.characterSlug ?? source?.characterSlug, this.hooks?.sceneId, editing ? "edit" : "generate"]);
+        this.hooks?.characterSlug ?? source?.characterSlug, this.hooks?.sceneId, editing ? "edit" : "generate", references]);
       if (this.deliveryScope && this.deliveryScope !== scope) throw new OpsError("请在新一轮切换出图任务");
       if (process.env.MAGPIE_R2_IMAGE_BASE_URL) this.deliveryScope = scope;
       const delivered = await directCover(scope, prompt, references, signal);
@@ -221,7 +268,8 @@ export class CampaignTurn {
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成封面");
     const prompt = posterPrompt(input.prompt, this.visualStyle);
     const signal = this.signal(toolSignal);
-    const references = await this.referenceObjects(this.hooks.workSlug, input.referenceImages ?? [], signal);
+    const references = usesBase(this.visualStyle) ? await this.visualSources(this.hooks)
+      : await this.referenceObjects(this.hooks.workSlug, input.referenceImages ?? [], signal);
     const asset: Asset = {
       id: randomUUID(), packId: this.packId, slot: "slide_1_meme", channel: this.channel, promptUsed: prompt,
     };
@@ -281,7 +329,11 @@ export class CampaignTurn {
     const cover = bytes ?? await objects.get(mediaObjectId(asset.mediaUrl));
     const screenshot = await renderChat(hooks, hookPrompt, answer, signal, cover, input.followUp);
     signal.throwIfAborted();
-    [asset.mediaUrl, chat.mediaUrl] = await Promise.all([
+    if (usesBase(this.visualStyle)) {
+      if (!asset.mediaUrl) asset.mediaUrl = await objects.put(asset.id, cover);
+      await this.compose(asset, draft, mediaObjectId(asset.mediaUrl), signal);
+      chat.mediaUrl = await objects.put(chatAssetId, screenshot);
+    } else [asset.mediaUrl, chat.mediaUrl] = await Promise.all([
       bytes ? objects.put(asset.id, bytes) : asset.mediaUrl, objects.put(chatAssetId, screenshot),
     ]);
     return this.save(draft, signal);
@@ -308,12 +360,13 @@ export class CampaignTurn {
     }
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成或修订封面");
     const signal = this.signal(toolSignal);
-    const references = await this.referenceObjects(source.workSlug, input.referenceImages ?? [], signal, original);
-    const prompt = [
+    const references = usesBase(this.visualStyle) ? await this.visualSources(source, original)
+      : await this.referenceObjects(source.workSlug, input.referenceImages ?? [], signal, original);
+    const prompt = usesBase(this.visualStyle) ? posterPrompt(input.editInstruction, this.visualStyle, true) : [
       input.editInstruction,
       ...(references.length > 1 ? ["编辑第一张原图。后续图片按编辑要求提供材质、用色或角色外观参考。"] : []),
       `按编辑选定的构图「${styleLabels[this.visualStyle]}」执行。${composition[this.visualStyle]}`,
-      "延续角色特征和场景。用电影级冷暖光保留微表情和材质暗纹。标题至多 18 字，用粗犷手写漫画字，重点词下划朱红色 #E5484D 手绘线。",
+      "延续角色特征和场景，标题至多18字。",
     ].join("\n");
     const assets = this.deriveAssets(source);
     const revised = assets.find(asset => asset.slot === "slide_1_meme")!;
@@ -321,6 +374,7 @@ export class CampaignTurn {
     signal.throwIfAborted();
     const bytes = await this.cover(revised, source.workSlug, prompt, references, signal, true);
     if (bytes) revised.mediaUrl = await objects.put(revised.id, bytes);
+    if (usesBase(this.visualStyle)) await this.compose(revised, draft, mediaObjectId(revised.mediaUrl), signal);
     await this.save(draft, signal);
     return revised;
   }

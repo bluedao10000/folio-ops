@@ -2,6 +2,8 @@
 
 import { ArrowLeft, ArrowUpRight, ChatBubble, HalfMoon, MediaImage, RefreshDouble, Sparks, SunLight, ViewGrid, WarningCircle, Xmark } from "iconoir-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { ReferencePicker } from "../primitives/ReferencePicker";
+import { usesBase } from "@/src/contracts/ops-types";
 import type { Episode, Mode, Pack, Provider } from "@/src/contracts/ops-types";
 import { SidebarNav } from "@/components/primitives/SidebarNav";
 import { PromptBar } from "@/components/primitives/PromptBar";
@@ -19,7 +21,7 @@ function PanelHeader({ children, actions }: { children: ReactNode; actions?: Rea
 }
 
 function usePreferences() {
-  const [provider, setProvider] = useState<Provider>("gemini");
+  const [provider, setProvider] = useState<Provider>("openai");
   const [dark, setDark] = useState(false);
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark"));
@@ -54,7 +56,9 @@ export function IceCreamHarness() {
   const preferences = usePreferences();
   const { brief, packs, issue, refresh, upsert } = useBrief();
   const workspace = useWorkspace(preferences.provider, upsert, refresh);
-  const { mode, thread, running, working } = workspace;
+  const [uploading, setUploading] = useState(false);
+  const { mode, thread, running } = workspace;
+  const working = workspace.working || uploading;
   const [collapsed, setCollapsed] = useState(false);
   const [mobilePane, setMobilePane] = useState<"primary" | "companion">("primary");
   const [draft, setDraft] = useState("");
@@ -202,8 +206,13 @@ export function IceCreamHarness() {
   const modeToggle = (to: "primary" | "companion", label: string, icon: ReactNode) => (
     <button type="button" className="ops-button ops-secondary ops-mobile-toggle" onClick={() => setMobilePane(to)}>{icon}{label}</button>
   );
+  const subject = thread.episode ?? pack ?? latestTurn?.hooks;
   const prompt = (
-    <PromptBar mode={mode} value={draft} episodes={episodes} episode={thread.episode} channel={thread.channel}
+    <PromptBar controls={usesBase(thread.visualStyle) && <ReferencePicker
+      key={[workspace.key, subject?.workSlug, subject?.chapterSlug, subject?.characterSlug].join(":")}
+      subject={subject} ids={thread.referenceIds ?? []} layout={thread.layout ?? "notes"} disabled={running || working}
+      required={thread.visualStyle !== "free"} onSelect={workspace.chooseReferences} onLayout={workspace.chooseLayout} onBusy={setUploading}/>}
+      mode={mode} value={draft} episodes={episodes} episode={thread.episode} channel={thread.channel}
       provider={preferences.provider} imageModels={brief?.imageModels} visualStyle={thread.visualStyle} busy={running} disabled={working} focusKey={focusKey}
       onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }} onChannel={workspace.chooseChannel} onProvider={preferences.pick} onVisualStyle={workspace.chooseVisualStyle}
       onSend={runPrompt} onStop={workspace.stop} onDetach={workspace.clearEpisode} />

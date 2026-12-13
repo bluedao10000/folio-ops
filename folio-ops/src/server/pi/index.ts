@@ -156,6 +156,11 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
     const knownWorks = catalog?.works ?? [];
     const turn = new CampaignTurn({ request, action, instruction, source, availableEpisodes, knownWorks, sessionId,
       model: gateway?.text ?? modelId, imageModel: gateway?.image ?? imageModel(request.provider), emit, signal });
+    if (action === "edit" && /^排版(?:\s|$)/u.test(instruction)) {
+      await turn.retype(instruction.slice(2).trim() || source!.title);
+      emit({type:"text_delta",delta:"已复用无字底图重新排版，原稿保留。"});
+      return;
+    }
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, signal,
     });

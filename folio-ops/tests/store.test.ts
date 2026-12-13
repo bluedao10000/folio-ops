@@ -103,13 +103,13 @@ function hasStatus(status: number) {
   return (error: unknown) => typeof error === "object" && error !== null && "status" in error && error.status === status;
 }
 
-test("replays the four-table migration in real PG17 and serves private UUID PNGs", async () => {
+test("replays the six-table migration in real PG17 and serves private UUID PNGs", async () => {
   const result = await db.pool.query<{ server_version_num: string }>("SHOW server_version_num");
   assert.equal(result.rows[0].server_version_num.slice(0, 2), "17");
   const tables = await db.pool.query<{ tablename: string }>(
     "SELECT tablename FROM pg_tables WHERE schemaname = 'growth' ORDER BY tablename",
   );
-  assert.deepEqual(tables.rows.map(({ tablename }) => tablename), ["assets", "pack_links", "packs", "pi_sessions"]);
+  assert.deepEqual(tables.rows.map(({ tablename }) => tablename), ["assets", "pack_links", "packs", "pi_sessions", "poster_bases", "visual_references"]);
 
   const pack = await save("png-work");
   const [first, second, copy] = pack.assets;

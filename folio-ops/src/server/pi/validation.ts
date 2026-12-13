@@ -46,6 +46,8 @@ const packFilters = z.strictObject({
 });
 
 export const chatRequest = z.strictObject({
+  layout: z.enum(["notes", "subtitle", "magazine", "clean"]).optional(),
+  referenceIds: z.array(uuid).max(4).refine(list => new Set(list).size === list.length).optional(),
   sessionId: uuid.optional(),
   provider: z.enum(providers),
   message: text(12000),

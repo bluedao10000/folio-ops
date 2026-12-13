@@ -634,3 +634,15 @@ body {
   .ops-poster-model { gap: 3px; }
   .ops-studio-footer { padding: 8px; }
 }
+
+.ops-references { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:4px 0; font-size:12px; color:var(--ink); }
+.ops-references select,.ops-references input,.ops-references label { background:transparent; color:inherit; border:1px solid var(--line); padding:4px 6px; border-radius:7px; }
+.ops-references input { width:145px }
+.ops-references label { position:relative; color:var(--accent); overflow:hidden }
+.ops-references input[type=file] { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer }
+.ops-references label:focus-within { outline:2px solid var(--accent) }
+.ops-thumbs { display:flex; overflow-x:auto; gap:6px; max-width:100% }
+.ops-thumbs button { flex:none; padding:0; border:2px solid transparent; position:relative; border-radius:7px; overflow:hidden }
+.ops-thumbs button[aria-pressed=true] { border-color:var(--accent) }
+.ops-thumbs img { display:block; width:52px; height:40px; object-fit:cover }
+.ops-thumbs b { position:absolute; right:0; bottom:0; background:#143965; color:white; padding:0 4px; font-size:11px }

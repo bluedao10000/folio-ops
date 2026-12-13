@@ -2,7 +2,7 @@
 
 import { Expand, Link as LinkIcon, MediaImage, OpenNewWindow, RefreshDouble, Sparks, SunLight, Text, TextSize, Xmark, ZoomIn, ZoomOut } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
-import { styleLabels, type Asset, type Pack, type PackChange, type Provider } from "@/src/contracts/ops-types";
+import { usesBase, styleLabels, type Asset, type Pack, type PackChange, type Provider } from "@/src/contracts/ops-types";
 import { channelLabels, imageAssets, mediaPath, packName, providerLabels, safeLink } from "./ops-data";
 import { PackActions, PackBadge } from "./PackActions";
 
@@ -151,10 +151,19 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
           <section className="ops-refine" aria-label="海报精修">
             <h3 className="ops-section-label">局部精修</h3>
             <div>
-              {refinements.map(({ id, icon: Icon, label, instruction }) => (
+              {usesBase(pack.visualStyle) ? <form key={pack.id} onSubmit={event=>{
+                event.preventDefault();
+                const title = String(new FormData(event.currentTarget).get("title")).trim();
+                if (title) onEdit?.("排版 " + title);
+              }}>
+                <input name="title" aria-label="海报标题" defaultValue={pack.title} maxLength={20} required disabled={busy}/>
+                <button className="ops-button ops-secondary" disabled={busy}>仅重新排版 · 不生图</button>
+              </form> : refinements.map(({ id, icon: Icon, label, instruction }) => (
                 <button key={id} type="button" className="ops-button ops-secondary" data-testid={`edit-${id}`} disabled={busy || !meme}
                   onClick={() => onEdit?.(instruction)}><Icon width={14} height={14} />{label}</button>
               ))}
+              <button type="button" className="ops-button ops-secondary" disabled={busy}
+                onClick={() => onRegenerate?.(pack.selectedProvider)}>同模型重出</button>
               <button type="button" className="ops-button ops-alt-button" data-testid="regenerate-alternate"
                 disabled={busy} onClick={() => onRegenerate?.(alternate)}>
                 <RefreshDouble width={14} height={14} />{providerLabels[alternate]} 同题重出

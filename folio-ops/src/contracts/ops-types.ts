@@ -1,9 +1,10 @@
 /** Folio Ops v2. JSON over HTTP, ISO 8601 instants, UUIDs as strings. */
 export const providers = ["gemini", "openai"] as const;
 export type Provider = typeof providers[number];
-export const visualStyles = ["diagonal_split", "micro_expression", "contrast_comic", "clue_board"] as const;
+export const visualStyles = ["original", "scene", "free", "diagonal_split", "micro_expression", "contrast_comic", "clue_board"] as const;
 export type VisualStyle = typeof visualStyles[number];
 export const styleLabels: Record<VisualStyle, string> = {
+  original: "原作还原", scene: "剧情定格", free: "自由创作",
   diagonal_split: "斜切分镜", micro_expression: "微表情特写", contrast_comic: "反差双格", clue_board: "线索海报",
 };
 export type PackStatus = "DRAFT" | "APPROVED" | "PUBLISHED" | "ARCHIVED";
@@ -48,7 +49,12 @@ export type Artifact = {kind:"pack"; pack: Pack}
   | {kind:"pack_action"; changes: PackChange[]}
   | {kind:"records"; packs: Pack[]} | {kind:"hooks"; hooks: Hooks}
   | {kind:"insights"; packs: Pack[]; recommendation: string};
+export const layouts = { notes: "追番笔记", subtitle: "动画字幕", magazine: "杂志封面", clean: "纯净画面" } as const;
+export type Layout = keyof typeof layouts;
+export const usesBase = (style: VisualStyle) => ["original", "scene", "free"].includes(style);
+export interface VisualReference { id: string; label: string; kind: "frame" | "costume" | "standard"; chapterSlug: string }
 export interface ChatRequest {
+  referenceIds?: string[]; layout?: Layout;
   sessionId?: string; provider: Provider; message: string; mode: Mode;
   episode?: Episode; packId?: string; channel?: Channel; selection?: string;
   /** Explicit /pack on an existing source with the same episode, character, hook and channel. */

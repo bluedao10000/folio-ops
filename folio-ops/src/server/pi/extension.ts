@@ -81,10 +81,10 @@ export const folioOpsExtension = (turn: CampaignTurn): ExtensionFactory => pi =>
     (input, signal) => turn.getHooks(input, signal),
     async hooks => ({ ...hooks, coverReferences: await turn.referenceChoices(hooks.workSlug) })));
   pi.registerTool(businessTool(turn, "generate_creative_meme",
-    "按本轮选定的模型生态和构图生成 3:4 海报。先读取剧情，写明构图、微表情、材质和电影光影。用双引号标出最多 18 字的入图手写标题。仅在需要参考图时，从 coverReferences 选最多 4 个 assetId 填入 referenceImages。同题重出不传参考图。成功后调用 render_slide2_chat 保存草稿。",
+    "先读剧情。original、scene、free 使用无字竖图，系统处理参考图与排版，勿传 referenceImages。其他构图用双引号标出最多18字标题，需要时可选历史封面。成功后调用 render_slide2_chat 保存草稿。",
     (input, signal) => turn.generate(input, signal)));
   pi.registerTool(businessTool(turn, "edit_creative_meme",
-    "使用本轮选定的模型生态和构图精修当前封面，保存为派生草稿。assetId 用当前包图 1 的 UUID。当前封面自动作为首张图，仅在需要时从 coverReferences 选最多 3 个其他 assetId 填入 referenceImages。",
+    "使用本轮选定的模型生态和构图精修当前封面，保存为派生草稿。assetId 用当前包图 1 的 UUID。original、scene、free 由系统提供底图与参考。其他模式当前封面自动作为首张图，仅在需要时从 coverReferences 选最多 3 个其他 assetId 填入 referenceImages。",
     (input, signal) => turn.edit(input, signal)));
   pi.registerTool(businessTool(turn, "render_slide2_chat",
     "把新海报、真实角色试聊、配文和独立追踪深链保存为草稿。使用已读取的角色。用 followUp 提交一句基于本集另一条线索的追问。标题一行且不超过 20 字，正文两到三句且不超过 90 字。文末可另附最多 5 个用空格分隔的 #话题。",

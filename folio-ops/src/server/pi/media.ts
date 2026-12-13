@@ -4,7 +4,7 @@ import { timeouts } from "../timeouts";
 import { demoPoster, demoPosterCss } from "./demo-poster";
 import sharp from "sharp";
 import { launchBrowser } from "../browser";
-import type { Hooks, Provider, VisualStyle } from "../../contracts/ops-types";
+import type { Layout, Hooks, Provider, VisualStyle } from "../../contracts/ops-types";
 import { apiKey, appRoot, boundedJson, imageModel, isDemo, magpie, OpsError, upstreamSignal } from "./config";
 import { record, records, shortText } from "./validation";
 
@@ -198,6 +198,25 @@ function displayText(text: string, limit: number) {
   return escapeHtml(excerpt + (excerpt.length < text.trim().length ? "…" : ""));
 }
 
+export async function typeset(base: Uint8Array, episode: Pick<Hooks, "workSlug"|"workTitle"|"episode">,
+  title: string, layout: Layout, signal: AbortSignal) {
+  const png = await sharp(base, {limitInputPixels: 24_000_000}).resize(1080,1440).png().toBuffer();
+  if (layout === "clean") return png;
+  const season = episode.workSlug.match(/-s(\d{1,2})-\d{4}$/)?.[1];
+  const label = displayText(episode.workTitle, 20) + (season ? "　第" + season + "季" : "") + " · 第" + episode.episode + "集";
+  const font = Math.min(layout === "subtitle" ? 54 : 88, Math.floor(938 / Array.from(title).length));
+  return screenshot(`<img src="data:image/png;base64,${png.toString("base64")}"><footer class="${layout}">
+    <small>${label}</small><b>${escapeHtml(title)}</b></footer>`, `
+    img{display:block}footer{position:absolute;inset:auto 0 0;padding:230px 48px 76px;text-align:center;color:white;
+    background:linear-gradient(transparent,rgba(14,18,50,.73));text-shadow:0 2px 7px #15142855}
+    small{display:block;font-size:32px;letter-spacing:1px;margin-bottom:16px}
+    b{display:block;white-space:nowrap;font-size:${font}px;line-height:1.3}
+    .subtitle small{display:none}.subtitle b{font-weight:500;text-shadow:1px 2px 4px #000}
+    .magazine{padding:270px 64px 86px;text-align:left}.magazine b{font-family:"Noto Serif CJK SC",serif}
+    .magazine small{border-top:2px solid currentColor;padding-top:20px;font-size:30px;letter-spacing:3px}
+    `,signal);
+}
+
 export async function renderChat(hooks: Hooks, question: string, answer: string, signal: AbortSignal,
   cover?: Uint8Array, followUp?: string) {
   const plane = await readFile(join(appRoot(), "public/brand/folio-plane.svg"), "utf8");
@@ -258,6 +277,7 @@ export async function renderChat(hooks: Hooks, question: string, answer: string,
 }
 
 const demoComposition: Record<VisualStyle, string> = {
+  original: "", scene: "", free: "",
   diagonal_split: "",
   micro_expression: `
     main svg{transform:scale(1.7);transform-origin:42% 44%}

@@ -98,6 +98,7 @@ export interface Turn {
 }
 interface ResultSet { packs: Pack[]; recommendation: string }
 interface Thread {
+  referenceIds?: string[]; layout?: ChatRequest["layout"];
   turns: Turn[];
   sessionId?: string;
   session?: SessionEvent;
@@ -119,7 +120,7 @@ export interface SendOptions {
   visualStyle?: VisualStyle;
 }
 
-const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", visualStyle: "diagonal_split" });
+const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", visualStyle: "original" });
 
 async function readChat(response: Response, emit: (event: OpsEvent) => void) {
   if (!response.ok) throw new Error(await errorMessage(response, "连接 Pi 失败"));
@@ -214,18 +215,18 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
 
   const openPack = useCallback((pack: Pack) => {
     const next = Object.keys(threads).find((id) => threads[id].sessionId === pack.piSessionId) ?? `pack-${pack.piSessionId}`;
-    change(next, (value) => ({ ...value, packId: pack.id, sessionId: pack.piSessionId, channel: pack.link.channel, episode: undefined, visualStyle: pack.visualStyle }));
+    change(next, (value) => ({ ...value, packId: pack.id, referenceIds: undefined, sessionId: pack.piSessionId, channel: pack.link.channel, episode: undefined, visualStyle: pack.visualStyle }));
     switchThread(next);
     navigate("studio");
   }, [change, navigate, switchThread, threads]);
 
   const chooseEpisode = useCallback((episode: Episode) => {
-    change(keyRef.current, (value) => ({ ...value, episode, packId: undefined }));
+    change(keyRef.current, (value) => ({ ...value, episode, referenceIds: undefined, packId: undefined }));
     navigate("studio");
   }, [change, navigate]);
 
   const clearEpisode = useCallback(() => {
-    change(keyRef.current, (value) => ({ ...value, episode: undefined }));
+    change(keyRef.current, (value) => ({ ...value, episode: undefined, referenceIds: undefined }));
   }, [change]);
 
   const chooseChannel = useCallback((channel: Channel) => {
@@ -246,6 +247,7 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
     const packId = options.pack?.id ?? (targetMode === "studio" && !explicitEpisode ? thread.packId : undefined);
     const turnProvider = options.provider ?? provider;
     const body: ChatRequest = {
+      layout: thread.layout, referenceIds: targetMode === "studio" ? thread.referenceIds : undefined,
       message, mode: targetMode, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId ?? thread.sessionId : thread.sessionId,
       episode: targetMode === "studio" ? explicitEpisode : undefined,
       packId, channel, selection: options.selection, regenerate: options.regenerate,
@@ -388,6 +390,8 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
   }, []);
 
   return {
+    chooseReferences: (referenceIds: string[]) => change(key, value => ({ ...value, referenceIds })),
+    chooseLayout: (layout: ChatRequest["layout"]) => change(key, value => ({ ...value, layout })),
     thread, key, mode, running, working, send, stop, navigate, newThread, openPack,
     chooseEpisode, clearEpisode, chooseChannel, chooseVisualStyle, clearRecords, clearInsights, saveChanges,
   };

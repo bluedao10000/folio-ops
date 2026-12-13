@@ -1,17 +1,17 @@
 "use client";
 
 import { ArrowUp, AtSign, Eye, MediaImage, NavArrowDown, SplitArea, Square, ViewColumns2, Xmark } from "iconoir-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { styleLabels, visualStyles, type Brief, type Channel, type Episode, type Mode, type Provider, type VisualStyle } from "@/src/contracts/ops-types";
 import { channelLabels, commands, imageModelLabel } from "../site/ops-data";
 
-const styleIcons = { diagonal_split: SplitArea, micro_expression: Eye, contrast_comic: ViewColumns2, clue_board: MediaImage };
+const styleIcons = { original: MediaImage, scene: Eye, free: ViewColumns2, diagonal_split: SplitArea, micro_expression: Eye, contrast_comic: ViewColumns2, clue_board: MediaImage };
 
 export function PromptBar({
-  mode, value, episodes, episode, channel, provider, imageModels, visualStyle, busy, disabled, focusKey, onChange, onEpisode,
+  controls, mode, value, episodes, episode, channel, provider, imageModels, visualStyle, busy, disabled, focusKey, onChange, onEpisode,
   onChannel, onProvider, onVisualStyle, onSend, onStop, onDetach,
 }: {
-  mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; provider: Provider;
+  controls?: ReactNode; mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; provider: Provider;
   imageModels?: Brief["imageModels"]; visualStyle: VisualStyle; busy: boolean; disabled: boolean; focusKey: number;
   onChange(value: string): void; onEpisode(episode: Episode): void; onChannel(channel: Channel): void;
   onProvider(provider: Provider): void; onVisualStyle(style: VisualStyle): void; onSend(value: string): void; onStop(): void; onDetach(): void;
@@ -132,6 +132,7 @@ export function PromptBar({
             })}
           </div>
         )}
+        {production && controls}
         {production && episode && (
           <div className="ops-prompt-context">
             <AtSign width={13} height={13} aria-hidden="true" /> <span>{episode.workTitle} · 第 {episode.episode} 集</span>
@@ -141,7 +142,7 @@ export function PromptBar({
         <textarea ref={input} aria-label="给 Pi 发送指令" data-testid="prompt-input" value={value} rows={2} maxLength={4_000}
           aria-controls={menuOpen && (options > 0 || mention) ? listId : undefined}
           aria-activedescendant={menuOpen && options > 0 ? `${listId}-${active}` : undefined}
-          placeholder={mode === "gallery" ? "查找海报、登记发布链接或归档…" : mode === "insights" ? "想复盘哪部作品或哪个渠道？" : "描述构图、人物表情或光影，输入 @ 选剧集…"}
+          placeholder={mode === "gallery" ? "查找海报、登记发布链接或归档…" : mode === "insights" ? "想复盘哪部作品或哪个渠道？" : "输入 @ 选剧集，描述你想讨论的剧情…"}
           onChange={(event) => { onChange(event.target.value); setCursor(event.target.selectionStart); setIndex(0); setDismissed(undefined); }}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onSelect={(event) => setCursor(event.currentTarget.selectionStart)} onKeyDown={keyDown} />
