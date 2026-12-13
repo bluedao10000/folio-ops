@@ -96,19 +96,24 @@ async function geminiPicture({ model, prompt, images, signal }: PictureOptions, 
   return { status, bytes: decodedImage(image?.data, status) };
 }
 
-async function openAiPicture({ model, prompt, images, signal }: PictureOptions, key: string, gateway: ReturnType<typeof magpie>) {
-  const base = gateway?.base ?? "https://api.openai.com/v1";
-  const fields = { model: gateway?.image ?? model ?? imageModel("openai"), prompt, size: "1536x2048",
+export function imageRequest(model: string, prompt: string, images: Uint8Array[], gateway: boolean) {
+  const fields = { model, prompt, size: "1536x2048",
     output_format: "png", quality: "high", ...(gateway && { n: 1, response_format: "b64_json" }) };
+  if (!images.length) return { path: "generations", body: JSON.stringify(fields) };
   const form = new FormData();
   for (const [field, value] of Object.entries(fields)) form.set(field, String(value));
   for (const image of images) {
     form.append(gateway && images.length === 1 ? "image" : "image[]", new Blob([Uint8Array.from(image)], { type: "image/png" }), "reference.png");
   }
-  const editing = images.length > 0;
-  const { body, status } = await fetchPicture("openai", `${base}/images/${editing ? "edits" : "generations"}`, {
-    headers: { Authorization: `Bearer ${key}`, ...(!editing && { "Content-Type": "application/json" }) },
-    body: editing ? form : JSON.stringify(fields),
+  return { path: "edits", body: form };
+}
+
+async function openAiPicture({ model, prompt, images, signal }: PictureOptions, key: string, gateway: ReturnType<typeof magpie>) {
+  const base = gateway?.base ?? "https://api.openai.com/v1";
+  const request = imageRequest(gateway?.image ?? model ?? imageModel("openai"), prompt, images, Boolean(gateway));
+  const { body, status } = await fetchPicture("openai", `${base}/images/${request.path}`, {
+    headers: { Authorization: `Bearer ${key}`, ...(typeof request.body === "string" && { "Content-Type": "application/json" }) },
+    body: request.body,
   }, signal);
   if (gateway && body.model !== gateway.image) throw new ImageProviderFailure(status, "model_mismatch");
   return { status, bytes: decodedImage(records(body.data)[0]?.b64_json, status) };

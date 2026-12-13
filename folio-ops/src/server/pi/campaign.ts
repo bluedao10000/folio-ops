@@ -7,6 +7,7 @@ import { objects, store } from "../db";
 import { canUpdatePackStatus, OpsError as DatabaseError } from "../db/validation";
 import { externalPostUrl, selectedCopy, type Action } from "./actions";
 import { configuredUrl, OpsError } from "./config";
+import { directCover } from "./delivery";
 import { getHooks, roleplayReply } from "./knowledge";
 import { creativePicture, renderChat } from "./media";
 import { copyBody, copyTitle, coverReferenceLimit, uuid } from "./validation";
@@ -92,7 +93,9 @@ export class CampaignTurn {
   readonly channel: Channel;
   readonly visualStyle: VisualStyle;
   private hooks?: Hooks;
-  private creative?: { asset: Asset; bytes: Uint8Array };
+  private creative?: { asset: Asset; bytes?: Uint8Array };
+  private completeDelivery?: () => Promise<void>;
+  private deliveryScope?: string;
   private creativeAttempted = false;
   private mediaCalls = 0;
   private renderCalls = 0;
@@ -153,7 +156,7 @@ export class CampaignTurn {
     return references.map(({ objectId: _objectId, ...choice }) => choice);
   }
 
-  private async referenceBytes(workSlug: string, ids: string[], signal: AbortSignal, original?: Asset) {
+  private async referenceObjects(workSlug: string, ids: string[], signal: AbortSignal, original?: Asset) {
     if (this.options.request.regenerate && ids.length) throw new OpsError("重新生成需要重新创作封面，请移除参考图");
     const objectIds = new Set(original ? [mediaObjectId(original.mediaUrl)] : []);
     const allowed = ids.length ? await this.coverReferences(workSlug) : [];
@@ -164,7 +167,32 @@ export class CampaignTurn {
     }
     if (objectIds.size > coverReferenceLimit) throw new OpsError("本轮最多使用 4 张参考图");
     signal.throwIfAborted();
-    return Promise.all([...objectIds].map(objectId => objects.get(objectId)));
+    return [...objectIds];
+  }
+
+  private async cover(asset: Asset, workSlug: string, prompt: string, references: string[], signal: AbortSignal, editing = false) {
+    const { request, sessionId, source } = this.options;
+    if (request.provider === "openai") {
+      const scope = JSON.stringify([sessionId, request.message, request.packId, request.regenerate ?? false,
+        this.channel, this.visualStyle, workSlug, this.hooks?.chapterSlug ?? source?.chapterSlug,
+        this.hooks?.characterSlug ?? source?.characterSlug, this.hooks?.sceneId, editing ? "edit" : "generate"]);
+      if (this.deliveryScope && this.deliveryScope !== scope) throw new OpsError("请在新一轮切换出图任务");
+      if (process.env.MAGPIE_R2_IMAGE_BASE_URL) this.deliveryScope = scope;
+      const delivered = await directCover(scope, prompt, references, signal);
+      if (delivered) {
+        asset.id = delivered.id;
+        asset.promptUsed = delivered.prompt;
+        asset.mediaUrl = delivered.mediaUrl;
+        this.completeDelivery = delivered.complete;
+        return;
+      }
+    }
+    asset.promptUsed = prompt;
+    const images = await Promise.all(references.map(id => objects.get(id)));
+    return creativePicture({
+      provider: request.provider, model: this.options.imageModel, prompt, images, workSlug,
+      visualStyle: this.visualStyle, sourceStyle: editing ? source?.visualStyle : undefined, signal,
+    });
   }
 
   async getHooks(input: ToolInputs["folio_get_episode_hooks"], toolSignal?: AbortSignal) {
@@ -193,14 +221,11 @@ export class CampaignTurn {
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成封面");
     const prompt = posterPrompt(input.prompt, this.visualStyle);
     const signal = this.signal(toolSignal);
-    const images = await this.referenceBytes(this.hooks.workSlug, input.referenceImages ?? [], signal);
-    const bytes = await creativePicture({
-      provider: this.options.request.provider, model: this.options.imageModel, prompt, images, workSlug: this.hooks.workSlug,
-      visualStyle: this.visualStyle, signal,
-    });
+    const references = await this.referenceObjects(this.hooks.workSlug, input.referenceImages ?? [], signal);
     const asset: Asset = {
       id: randomUUID(), packId: this.packId, slot: "slide_1_meme", channel: this.channel, promptUsed: prompt,
     };
+    const bytes = await this.cover(asset, this.hooks.workSlug, prompt, references, signal);
     this.creative = { bytes, asset };
     return asset;
   }
@@ -222,6 +247,7 @@ export class CampaignTurn {
     signal.throwIfAborted();
     const saved = await store.saveDraft(draft);
     this.ready = saved;
+    await this.completeDelivery?.();
     this.artifact({ kind: "pack", pack: saved });
     return saved;
   }
@@ -254,7 +280,9 @@ export class CampaignTurn {
     const answer = await roleplayReply(hooks, hookPrompt, signal);
     const screenshot = await renderChat(hooks, hookPrompt, answer, signal);
     signal.throwIfAborted();
-    [asset.mediaUrl, chat.mediaUrl] = await Promise.all([objects.put(asset.id, bytes), objects.put(chatAssetId, screenshot)]);
+    [asset.mediaUrl, chat.mediaUrl] = await Promise.all([
+      bytes ? objects.put(asset.id, bytes) : asset.mediaUrl, objects.put(chatAssetId, screenshot),
+    ]);
     return this.save(draft, signal);
   }
 
@@ -279,23 +307,19 @@ export class CampaignTurn {
     }
     if (this.ready || this.creative || ++this.mediaCalls > 2) throw new OpsError("这一轮已经生成或修订封面");
     const signal = this.signal(toolSignal);
-    const images = await this.referenceBytes(source.workSlug, input.referenceImages ?? [], signal, original);
+    const references = await this.referenceObjects(source.workSlug, input.referenceImages ?? [], signal, original);
     const prompt = [
       input.editInstruction,
-      ...(images.length > 1 ? ["编辑第一张原图。后续图片按编辑要求提供材质、用色或角色外观参考。"] : []),
+      ...(references.length > 1 ? ["编辑第一张原图。后续图片按编辑要求提供材质、用色或角色外观参考。"] : []),
       `按编辑选定的构图「${styleLabels[this.visualStyle]}」执行。${composition[this.visualStyle]}`,
       "延续角色特征和场景。用电影级冷暖光保留微表情和材质暗纹。标题至多 18 字，用粗犷手写漫画字，重点词下划朱红色 #E5484D 手绘线。",
     ].join("\n");
-    const bytes = await creativePicture({
-      provider: this.options.request.provider, model: this.options.imageModel, prompt, images, workSlug: source.workSlug,
-      visualStyle: this.visualStyle, sourceStyle: source.visualStyle, signal,
-    });
     const assets = this.deriveAssets(source);
     const revised = assets.find(asset => asset.slot === "slide_1_meme")!;
     const draft = this.derivePack(source, source.title, true, assets);
     signal.throwIfAborted();
-    revised.mediaUrl = await objects.put(revised.id, bytes);
-    revised.promptUsed = prompt;
+    const bytes = await this.cover(revised, source.workSlug, prompt, references, signal, true);
+    if (bytes) revised.mediaUrl = await objects.put(revised.id, bytes);
     await this.save(draft, signal);
     return revised;
   }

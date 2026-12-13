@@ -143,7 +143,19 @@ async function writeLocal(id: string, bytes: Buffer): Promise<void> {
   }
 }
 
-export async function checkStoredImage(id: string): Promise<void> {
+export async function signImageUpload(id: string) {
+  const r2 = configuredR2();
+  if (!r2 || process.env.R2_BUCKET_NAME?.trim() !== "folio-ops-media") throw unavailable();
+  const target = new URL(r2.url + parseOps(uuid, id) + ".png");
+  target.searchParams.set("X-Amz-Expires", "900");
+  const signed = await r2.client.sign(target, {
+    method: "PUT", headers: { "Content-Type": "image/png", "If-None-Match": "*" },
+    aws: { signQuery: true, allHeaders: true },
+  });
+  return signed.url;
+}
+
+export async function checkStoredImage(id: string, expectedBytes?: number): Promise<void> {
   const objectId = parseOps(uuid, id);
   const r2 = configuredR2();
   if (!r2) {
@@ -154,7 +166,7 @@ export async function checkStoredImage(id: string): Promise<void> {
   await response.body?.cancel().catch(() => {});
   if (response.status === 404) throw missing();
   const length = Number(response.headers.get("content-length"));
-  if (!response.ok || response.headers.get("content-type")?.toLowerCase() !== "image/png"
+  if (!response.ok || (expectedBytes !== undefined && length !== expectedBytes) || response.headers.get("content-type")?.toLowerCase() !== "image/png"
     || !Number.isInteger(length) || length <= pngMagic.length || length > maxBytes) {
     throw unavailable();
   }

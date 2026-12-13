@@ -1,5 +1,4 @@
-// Magpie returns base64 images through the private tunnel. A slow transfer can
-// outlast generation, and a turn still needs time to render and save the pack.
+// Include slow image transfers, same-task delivery retries and the remaining draft work.
 export function timeouts() {
   const gateway = process.env.OPS_DEMO !== "1" && Boolean(process.env.MAGPIE_BASE_URL?.trim());
   const imageMs = (gateway ? 15 : 3) * 60_000;
