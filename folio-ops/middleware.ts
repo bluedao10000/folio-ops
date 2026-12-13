@@ -6,6 +6,7 @@ export async function middleware(request: NextRequest) {
     CF_ACCESS_TEAM_DOMAIN: process.env.CF_ACCESS_TEAM_DOMAIN,
     CF_ACCESS_AUD: process.env.CF_ACCESS_AUD,
     OPS_ACCESS_TOKEN: process.env.OPS_ACCESS_TOKEN,
+    OPS_BASIC_EDITOR_EMAIL: process.env.OPS_BASIC_EDITOR_EMAIL,
     OPS_ORIGIN: process.env.OPS_ORIGIN,
     OPS_DEMO: process.env.OPS_DEMO,
     METRICS_TOKEN: process.env.METRICS_TOKEN,

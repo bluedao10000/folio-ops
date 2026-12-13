@@ -36,7 +36,7 @@ psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c '\dt growth.*'
 
 在 R2 创建只限该桶的 Object Read & Write S3 凭据，保留账户 ID、Access Key ID 和 Secret Access Key。不要启用公开域名。若改桶名，同时修改下面生成配置中的 MEDIA_BUCKET 和 R2_BUCKET_NAME。写入和读取的键统一为 `media/<uuid>.png`，对象不可变，边缘鉴权后直接按 UUID 读取，私有缓存 60 秒。
 
-**旧版升级须在迁移前停写并备份数据库和图片目录。** 迁移在同一事务内回填作品名、保留素材引用和漏斗数据、为旧包保留会话标识，移除废弃的流程表和字段。核对 growth 只含 packs、assets、pack_links、pi_sessions。旧磁盘对话原文不会自动导入，可打开旧包续作。仅新版本的每轮 JSONL 写入 PostgreSQL。旧版在本机保存的原图需从原 OPS_DATA_DIR/objects 导入空桶，核对文件数及内容后再切流。
+**旧版升级须在迁移前停写并备份数据库和图片目录。** 迁移在同一事务内回填作品名、保留素材引用和漏斗数据、为旧包保留会话标识，移除废弃的流程表和字段。核对 growth 中的投递、会话、参考图和底图表，以及新增的 discovery 表。旧磁盘对话原文不会自动导入，可打开旧包续作。仅新版本的每轮 JSONL 写入 PostgreSQL。旧版在本机保存的原图需从原 OPS_DATA_DIR/objects 导入空桶，核对文件数及内容后再切流。
 
 ```bash
 # 仅迁移旧版时执行。先将 OLD_OBJECT_DIR 指向原 objects 目录
@@ -57,6 +57,8 @@ psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c '\dt growth.*'
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 GRANT USAGE ON SCHEMA growth TO folio_ops_runtime;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA growth TO folio_ops_runtime;
+GRANT USAGE ON SCHEMA discovery TO folio_ops_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA discovery TO folio_ops_runtime;
 SQL
 unset MIGRATION_DATABASE_URL
 read -rsp '运行身份的 PostgreSQL URL ' RUNTIME_DATABASE_URL && echo
@@ -65,14 +67,14 @@ unset RUNTIME_DATABASE_URL
 npx wrangler hyperdrive list
 ```
 
-记录 Hyperdrive ID。禁用查询缓存以保持会话租约和版本读写一致。[Hyperdrive 连接串](https://developers.cloudflare.com/workers/wrangler/api/) 只能在 workerd 内使用。容器通过 [出站拦截](https://developers.cloudflare.com/containers/configuration/outbound-traffic/) 将虚拟主机 folio-db.internal 上的七个数据操作交给 Worker。Worker 在单次调用内完成事务并关闭连接池，连接池上限 5，空闲超时 10 秒。不要为该虚拟主机创建 DNS、公开路由，也不要将运行库 URL 写入容器。容器的临时目录只供当轮 Pi 使用。
+记录 Hyperdrive ID。禁用查询缓存以保持会话租约和版本读写一致。[Hyperdrive 连接串](https://developers.cloudflare.com/workers/wrangler/api/) 只能在 workerd 内使用。容器通过 [出站拦截](https://developers.cloudflare.com/containers/configuration/outbound-traffic/) 将虚拟主机 folio-db.internal 上的受限数据操作交给 Worker。Worker 在单次调用内完成事务并关闭连接池，连接池上限 5，空闲超时 10 秒。不要为该虚拟主机创建 DNS、公开路由，也不要将运行库 URL 写入容器。容器的临时目录只供当轮 Pi 使用。
 
 ## 3. 配置域名与身份
 
 在 Zero Trust 创建 Self-hosted 应用，保护运营域名及全部路径，只允许编辑团队。记录团队域名（形如 team.cloudflareaccess.com）和应用 AUD。先配置 Access，再部署路由。Worker 和 Next 分别对 Cf-Access-Jwt-Assertion 做 RS256 验签，校验签发者、受众和有效期，从已验证载荷重建操作人邮箱。不要信任客户端传入的邮箱头。
 
 - 机器推送只需为精确的 `/api/metrics` 路径设置单独 Access 规则允许机器通过，业务层仍要求 METRICS_TOKEN。未启用推送时保持整站受保护。
-- Cron 通过内部绑定向容器发 POST，不需要在公网放行 `/api/internal/cron`。它只接受 CRON_SECRET。不要与 METRICS_TOKEN 共用。
+- Cron 通过内部绑定向容器发 POST，无需在公网放行 `/api/internal/cron` 或 `/api/internal/discovery/run`。两个接口仅接受 CRON_SECRET。不要与 METRICS_TOKEN 共用。
 - 独立 Basic 模式需同时省略两个 CF_ACCESS 变量，配置强随机 OPS_ACCESS_TOKEN，用户名为 ops。启用 Access 时不会回落到 Basic。OPS_ORIGIN 必须为外部 HTTPS 源站，不带末尾斜线。
 
 ```bash
@@ -116,7 +118,7 @@ npx wrangler deploy --config wrangler.local.jsonc --secrets-file .local/worker-s
 npx wrangler deployments list --config wrangler.local.jsonc
 ```
 
-填入实际值，删除不用的可选键。绝不把密钥文件提交到 Git 或复制进镜像。Worker 只向容器传递白名单配置。若要每五分钟拉取读者站累计值，另配 PLAYER_METRICS_URL、PLAYER_METRICS_TOKEN。未配置拉取源时 Cron 跳过唤醒。开启拉取时每五分钟访问第一个实例，通常会使它持续运行。低频团队可只使用站点推送。访问按编辑邮箱稳定分配到最多三个容器，Basic 使用第一个。
+填入实际值，删除不用的可选键。绝不把密钥文件提交到 Git 或复制进镜像。Worker 只向容器传递白名单配置。若要每五分钟拉取读者站累计值，另配 PLAYER_METRICS_URL、PLAYER_METRICS_TOKEN。按[接管手册](DISCOVERY_HANDOFF.md) 单独设置追更。指标拉取和追更均未启用时 Cron 跳过唤醒。任一开启时每五分钟访问第一个实例，通常会使它持续运行。低频团队可只使用站点推送。访问按编辑邮箱稳定分配到最多三个容器，Basic 使用第一个。
 
 ## 5. 切流验收与回退
 

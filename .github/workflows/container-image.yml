@@ -2,10 +2,9 @@ name: Folio Ops container image
 on:
   workflow_dispatch:
   push:
-    branches: [feat/folio-ops]
+    branches: [feat/folio-ops, feat/ops-discovery]
     paths:
-      - folio-ops/Dockerfile
-      - folio-ops/.dockerignore
+      - folio-ops/**
       - .github/workflows/container-image.yml
 
 permissions:

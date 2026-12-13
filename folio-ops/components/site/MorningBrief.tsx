@@ -1,9 +1,11 @@
+import type { ReactNode } from "react";
 import { ArrowRight, Calendar, GraphUp, MediaImage, ViewGrid } from "iconoir-react";
 import type { Brief, Episode, Pack, Provider } from "@/src/contracts/ops-types";
 import { formatNumber, formatRate, imageModelLabel, sameDayInShanghai, summarize } from "./ops-data";
 
-export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onInsights }: {
+export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onInsights, discovery }: {
   brief?: Brief; packs: Pack[]; provider: Provider; onEpisode(episode: Episode): void; onGallery(): void; onInsights(): void;
+  discovery?: ReactNode;
 }) {
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86_400_000);
@@ -47,6 +49,7 @@ export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onI
           )}</div>
         </div>
       )}
+      {discovery}
       <section className="ops-brief-list" aria-label="出图文包">
         <h2>{newEpisodes.length ? "今日选题与近期剧集" : "近期剧集"}</h2>
         {recommended.length ? recommended.slice(0, 6).map((episode) => (

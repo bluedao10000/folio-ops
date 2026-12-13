@@ -2,6 +2,7 @@ export interface AccessEnvironment {
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   OPS_ACCESS_TOKEN?: string;
+  OPS_BASIC_EDITOR_EMAIL?: string;
   OPS_ORIGIN?: string;
   OPS_DEMO?: string;
   METRICS_TOKEN?: string;
@@ -13,8 +14,13 @@ export interface EditorIdentity {
 }
 
 export const cronPath = "/api/internal/cron";
+export const discoveryCronPath = "/api/internal/discovery/run";
 export const editorEmailHeader = "x-folio-ops-email";
 export const eventStreamCacheControl = "private, no-store, no-transform";
+
+export function discoveryCronEnabled(mode?: string): boolean {
+  return mode === "active" || mode === "shadow";
+}
 
 const cfEmailHeader = "cf-access-authenticated-user-email";
 const clockSkewSeconds = 30;
@@ -85,6 +91,11 @@ function numericDate(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+function validEditorEmail(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 254 &&
+    /^[!-~]+$/.test(value) && /^[^@]+@[^@]+$/.test(value);
+}
+
 async function verifyAccess(assertion: string, issuer: string, audience: string): Promise<string | undefined> {
   if (!assertion || assertion.length > 16_384) return;
   try {
@@ -98,8 +109,7 @@ async function verifyAccess(assertion: string, issuer: string, audience: string)
     if (iss !== issuer || type !== "app" || !Array.isArray(aud) || !aud.includes(audience) ||
         !numericDate(exp) || exp <= now || !numericDate(iat) || iat >= exp || iat > now + clockSkewSeconds ||
         (nbf !== undefined && (!numericDate(nbf) || nbf >= exp || nbf > now + clockSkewSeconds)) ||
-        typeof email !== "string" || email.length > 254 ||
-        !/^[!-~]+$/.test(email) || !/^[^@]+@[^@]+$/.test(email)) return;
+        !validEditorEmail(email)) return;
     const bytes = decodeBase64Url(signature);
     const key = await publicKey(issuer, kid);
     if (key && await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, bytes, encoder.encode(header + "." + payload))) {
@@ -139,9 +149,10 @@ export async function authorize(
 ): Promise<EditorIdentity | Response> {
   const url = new URL(request.url);
   const authorization = request.headers.get("authorization") ?? "";
-  if (url.pathname === "/api/metrics" || url.pathname === cronPath) {
+  const cron = url.pathname === cronPath || url.pathname === discoveryCronPath;
+  if (url.pathname === "/api/metrics" || cron) {
     if (request.method !== "POST") return reject(405, "需要 POST");
-    const secret = url.pathname === cronPath ? env.CRON_SECRET : env.METRICS_TOKEN;
+    const secret = cron ? env.CRON_SECRET : env.METRICS_TOKEN;
     if (!secret) return reject(503, "接口暂不可用");
     const bearer = /^Bearer +([^\s]+)$/i.exec(authorization)?.[1] ?? "";
     return await equalSecret(bearer, secret) ? {} : reject(401, "身份验证失败");
@@ -159,6 +170,8 @@ export async function authorize(
     if (!await equalSecret(credentials, encoded)) {
       return reject(401, "需要运营账号", 'Basic realm="Folio Ops", charset="UTF-8"');
     }
+    const configuredEmail = env.OPS_BASIC_EDITOR_EMAIL?.trim();
+    if (env.OPS_DEMO !== "1" && validEditorEmail(configuredEmail)) email = configuredEmail;
   } else if (!allowLocalDemo || env.OPS_DEMO !== "1" ||
              !localAddress(url.hostname) || !localAddress(request.headers.get("host") ?? url.host)) {
     return reject(503, "未配置工作台访问凭证");

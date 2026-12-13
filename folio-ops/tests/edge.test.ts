@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleEdge, runMetricsCron, type EdgeEnvironment } from "../cloudflare/edge";
-import { cronPath, editorEmailHeader } from "../src/server/access";
+import { handleEdge, runDiscoveryCron, runMetricsCron, type EdgeEnvironment } from "../cloudflare/edge";
+import { cronPath, discoveryCronPath, editorEmailHeader } from "../src/server/access";
 
 const id = "123e4567-e89b-42d3-a456-426614174000";
 const mediaPath = "/api/media/" + id;
@@ -110,6 +110,9 @@ test("Database egress is inaccessible through Worker ingress; machine paths auth
 
   const post = (path: string, auth: string) => request(path, { method: "POST", headers: { authorization: auth } });
   assert.equal((await handleEdge(post(cronPath, authorization), env, noContainer)).status, 401);
+  assert.equal((await handleEdge(post(discoveryCronPath, authorization), env, noContainer)).status, 401);
+  assert.equal((await handleEdge(post(discoveryCronPath, "Bearer metrics-test"), env, noContainer)).status, 401);
+  assert.equal((await handleEdge(request(discoveryCronPath), env, noContainer)).status, 405);
   assert.equal((await handleEdge(post("/api/metrics", "Bearer cron-test"), env, noContainer)).status, 401);
   const valid = await handleEdge(post("/api/metrics", "Bearer metrics-test"), env, async (forwarded, slot) => {
     assert.equal(slot, 0);
@@ -117,6 +120,47 @@ test("Database egress is inaccessible through Worker ingress; machine paths auth
     return Response.json({ ok: true });
   });
   assert.equal(valid.status, 200);
+});
+
+test("Discovery cron uses the private container in active and shadow modes without metrics", async () => {
+  const noContainer = async () => assert.fail("Disabled or unauthenticated discovery should not wake a container");
+  for (const mode of [undefined, "", "off", "unexpected"]) {
+    await runDiscoveryCron({ OPS_DISCOVERY_MODE: mode, CRON_SECRET: "cron-test" }, noContainer);
+  }
+  await assert.rejects(runDiscoveryCron({ OPS_DISCOVERY_MODE: "active" }, noContainer), /CRON_SECRET/);
+  for (const mode of ["active", "shadow"]) {
+    let responseCancelled = false;
+    await runDiscoveryCron({ OPS_DISCOVERY_MODE: mode, CRON_SECRET: "cron-test" }, async (outgoing, slot) => {
+      assert.equal(slot, 0);
+      assert.equal(outgoing.method, "POST");
+      assert.equal(outgoing.url, "https://folio-ops.internal" + discoveryCronPath);
+      assert.equal(outgoing.headers.get("Authorization"), "Bearer cron-test");
+      return new Response(new ReadableStream({ cancel() { responseCancelled = true; } }));
+    });
+    assert.ok(responseCancelled);
+  }
+});
+
+test("A failed discovery request hides container errors and leaves metrics independent", async () => {
+  const env = {
+    CRON_SECRET: "cron-test", OPS_DISCOVERY_MODE: "active", PLAYER_METRICS_URL: "https://player.example.test/metrics",
+  };
+  const forwarded: string[] = [];
+  const jobs = await Promise.allSettled([
+    runMetricsCron(env, async (request) => {
+      forwarded.push(new URL(request.url).pathname);
+      return new Response(null, { status: 204 });
+    }),
+    runDiscoveryCron(env, async (request) => {
+      forwarded.push(new URL(request.url).pathname);
+      throw new Error("private endpoint details");
+    }),
+  ]);
+  assert.deepEqual(forwarded, [cronPath, discoveryCronPath]);
+  assert.deepEqual(jobs, [
+    { status: "fulfilled", value: undefined },
+    { status: "rejected", reason: new Error("Discovery cron failed") },
+  ]);
 });
 
 test("Scheduled metrics stays idle until configured and sends a private authenticated POST", async () => {

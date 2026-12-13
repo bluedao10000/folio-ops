@@ -1,6 +1,6 @@
 import {
-  addSecurityHeaders, authorize, cronPath, editorEmailHeader, editorRequestHeaders, eventStreamCacheControl,
-  type AccessEnvironment,
+  addSecurityHeaders, authorize, cronPath, discoveryCronEnabled, discoveryCronPath, editorEmailHeader,
+  editorRequestHeaders, eventStreamCacheControl, type AccessEnvironment,
 } from "../src/server/access";
 import { uuid } from "../src/server/db/validation";
 
@@ -16,6 +16,7 @@ export interface EdgeEnvironment extends AccessEnvironment {
     head(key: string): Promise<MediaObject | null>;
   };
   PLAYER_METRICS_URL?: string;
+  OPS_DISCOVERY_MODE?: string;
 }
 
 export type ForwardToContainer = (request: Request, slot: number) => Promise<Response>;
@@ -95,11 +96,30 @@ export async function runMetricsCron(
 ): Promise<void> {
   if (!env.PLAYER_METRICS_URL?.trim()) return;
   if (!env.CRON_SECRET) throw new Error("Metrics cron requires CRON_SECRET");
-  const request = new Request("https://folio-ops.internal" + cronPath, {
+  const response = await forwardCron(cronPath, env.CRON_SECRET, forward);
+  if (!response.ok) throw new Error("Metrics cron returned HTTP " + response.status);
+}
+
+export async function runDiscoveryCron(
+  env: Pick<EdgeEnvironment, "CRON_SECRET" | "OPS_DISCOVERY_MODE">, forward: ForwardToContainer,
+): Promise<void> {
+  if (!discoveryCronEnabled(env.OPS_DISCOVERY_MODE)) return;
+  if (!env.CRON_SECRET?.trim()) throw new Error("Discovery cron requires CRON_SECRET");
+  try {
+    const response = await forwardCron(discoveryCronPath, env.CRON_SECRET, forward);
+    if (response.ok) return;
+  } catch {
+    // Container errors can include internal connection details.
+  }
+  throw new Error("Discovery cron failed");
+}
+
+async function forwardCron(path: string, secret: string, forward: ForwardToContainer): Promise<Response> {
+  const request = new Request("https://folio-ops.internal" + path, {
     method: "POST",
-    headers: { authorization: "Bearer " + env.CRON_SECRET },
+    headers: { authorization: "Bearer " + secret },
   });
   const response = await forward(request, 0);
   await response.body?.cancel();
-  if (!response.ok) throw new Error("Metrics cron returned HTTP " + response.status);
+  return response;
 }

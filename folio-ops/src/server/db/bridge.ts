@@ -1,4 +1,5 @@
 import type { OpsStore } from "../../contracts/ops-types";
+import type { DiscoveryStore } from "../discovery/persistence";
 import { readJson } from "./http";
 import { OpsError } from "./validation";
 
@@ -9,10 +10,7 @@ function unavailable(): OpsError {
   return new OpsError(503, "数据库暂不可用");
 }
 
-async function call<Method extends keyof OpsStore>(
-  method: Method,
-  ...args: Parameters<OpsStore[Method]>
-): Promise<Awaited<ReturnType<OpsStore[Method]>>> {
+async function rpc<T>(method: string, args: unknown[]): Promise<T> {
   let response: Response;
   let body: unknown;
   try {
@@ -28,13 +26,27 @@ async function call<Method extends keyof OpsStore>(
     throw unavailable();
   }
   if (response.ok && body && typeof body === "object" && "result" in body) {
-    return body.result as Awaited<ReturnType<OpsStore[Method]>>;
+    return body.result as T;
   }
   if (response.status >= 400 && response.status < 600 && body && typeof body === "object"
     && "error" in body && typeof body.error === "string") {
     throw new OpsError(response.status, body.error);
   }
   throw unavailable();
+}
+
+function call<Method extends keyof OpsStore>(
+  method: Method,
+  ...args: Parameters<OpsStore[Method]>
+): Promise<Awaited<ReturnType<OpsStore[Method]>>> {
+  return rpc(method, args);
+}
+
+export function discoveryCall<Method extends keyof DiscoveryStore>(
+  operation: Method,
+  ...args: Parameters<DiscoveryStore[Method]>
+): Promise<Awaited<ReturnType<DiscoveryStore[Method]>>> {
+  return rpc("discovery", [{ operation, args }]);
 }
 
 export const remoteStore: OpsStore = {

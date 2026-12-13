@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authorize, cronPath, editorEmailHeader, editorRequestHeaders } from "../src/server/access";
+import { authorize, cronPath, discoveryCronPath, editorEmailHeader, editorRequestHeaders } from "../src/server/access";
 
 const workstationOrigin = "https://ops.example.test";
 const issuer = "https://folio-test.cloudflareaccess.com";
@@ -61,7 +61,7 @@ test("Access verifies JWT signature, destination, lifetime and identity and refr
   });
 
   const valid = accessRequest(await jwt(first.privateKey, "first"));
-  const identity = await authorize(valid, accessEnv);
+  const identity = await authorize(valid, { ...accessEnv, OPS_BASIC_EDITOR_EMAIL: "basic@example.test" });
   assert.deepEqual(identity, { email: "editor@example.test" });
   assert.ok(!(identity instanceof Response));
   const headers = editorRequestHeaders(valid, identity);
@@ -116,6 +116,30 @@ test("Basic authentication is the fallback when both Access settings are absent"
   rejection(await authorize(request("/gallery", { headers: { host: "localhost" } }), demoEnv, true), 503);
 });
 
+test("A configured Basic editor email is inserted only after successful non-demo authentication", async () => {
+  const fallback = { OPS_ACCESS_TOKEN: "test-password", OPS_BASIC_EDITOR_EMAIL: "editor@example.test" };
+  const forged = { [editorEmailHeader]: "spoof@example.test", "cf-access-authenticated-user-email": "spoof@example.test" };
+  const verified = request("/api/discovery", { headers: { ...forged, authorization: credentials } });
+  const identity = await authorize(verified, fallback);
+  assert.ok(!(identity instanceof Response));
+  assert.equal(editorRequestHeaders(verified, identity).get(editorEmailHeader), "editor@example.test");
+  rejection(await authorize(request("/api/discovery", { headers: forged }), fallback), 401);
+  rejection(await authorize(verified, { ...fallback, CF_ACCESS_TEAM_DOMAIN: issuer }), 503);
+
+  const local = new Request("http://localhost:3000/api/discovery", { headers: forged });
+  for (const entry of [verified, local]) {
+    const demo = await authorize(entry, {
+      OPS_DEMO: "1", OPS_BASIC_EDITOR_EMAIL: fallback.OPS_BASIC_EDITOR_EMAIL,
+      OPS_ACCESS_TOKEN: entry === verified ? fallback.OPS_ACCESS_TOKEN : undefined,
+    }, true);
+    assert.ok(!(demo instanceof Response));
+    assert.equal(editorRequestHeaders(entry, demo).has(editorEmailHeader), false);
+  }
+  const malformed = await authorize(verified, { ...fallback, OPS_BASIC_EDITOR_EMAIL: "editor\n@example.test" });
+  assert.ok(!(malformed instanceof Response));
+  assert.equal(editorRequestHeaders(verified, malformed).has(editorEmailHeader), false);
+});
+
 test("Editor mutations enforce origin and JSON; machine paths require separate credentials", async () => {
   const editor = { ...accessEnv, CF_ACCESS_AUD: "", CF_ACCESS_TEAM_DOMAIN: "", OPS_ORIGIN: workstationOrigin };
   const headers = { authorization: credentials, origin: workstationOrigin, "content-type": "application/json" };
@@ -136,4 +160,8 @@ test("Editor mutations enforce origin and JSON; machine paths require separate c
   rejection(await authorize(machineRequest(cronPath, "metrics-secret"), machine), 401);
   rejection(await authorize(machineRequest("/api/metrics", "cron-secret"), machine), 401);
   rejection(await authorize(request(cronPath), machine), 405);
+  assert.deepEqual(await authorize(machineRequest(discoveryCronPath, "cron-secret"), machine), {});
+  rejection(await authorize(machineRequest(discoveryCronPath, "metrics-secret"), machine), 401);
+  rejection(await authorize(machineRequest(discoveryCronPath, "cron-secret"), { ...machine, CRON_SECRET: "" }), 503);
+  assert.equal(rejection(await authorize(request(discoveryCronPath), machine), 405).headers.get("Allow"), "POST");
 });

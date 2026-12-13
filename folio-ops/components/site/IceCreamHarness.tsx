@@ -10,11 +10,14 @@ import { PromptBar } from "@/components/primitives/PromptBar";
 import { ChatThread } from "@/components/primitives/ChatThread";
 import { InsightCards } from "@/components/primitives/InsightCards";
 import { MorningBrief } from "./MorningBrief";
+import { DiscoveryCards } from "./DiscoveryCards";
+import { DiscoveryTask } from "./DiscoveryTask";
 import { StudioPane } from "./StudioPane";
 import { GalleryPane } from "./GalleryPane";
 import { PackActions, PackBadge } from "./PackActions";
 import { channelLabels, imageModelLabel, modeLabels, promptMode } from "./ops-data";
 import { useBrief, useWorkspace, type SendOptions } from "./useOps";
+import { useDiscovery } from "./useDiscovery";
 
 function PanelHeader({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return <header className="ops-panel-header"><div className="ops-panel-title">{children}</div><div className="ops-panel-actions">{actions}</div></header>;
@@ -56,6 +59,7 @@ export function IceCreamHarness() {
   const preferences = usePreferences();
   const { brief, packs, issue, refresh, upsert } = useBrief();
   const workspace = useWorkspace(preferences.provider, upsert, refresh);
+  const discovery = useDiscovery();
   const [uploading, setUploading] = useState(false);
   const { mode, thread, running } = workspace;
   const working = workspace.working || uploading;
@@ -77,6 +81,12 @@ export function IceCreamHarness() {
   const currentProvider = running ? latestTurn?.provider ?? preferences.provider : preferences.provider;
   const currentModel = imageModelLabel(currentProvider, brief?.imageModels);
   const demo = brief?.demo || thread.session?.demo;
+  const discoveryOpen = mode === "morning" && Boolean(discovery.id);
+  const { navigate: navigateWorkspace } = workspace;
+
+  useEffect(() => {
+    if (discovery.id) navigateWorkspace("morning");
+  }, [discovery.id, navigateWorkspace]);
 
   useEffect(() => {
     const narrow = window.matchMedia("(max-width: 730px)");
@@ -91,6 +101,7 @@ export function IceCreamHarness() {
   }
 
   function navigate(next: Mode) {
+    if (discovery.id) discovery.open();
     setMobilePane("primary");
     workspace.navigate(next);
     if (next !== "studio") void refresh();
@@ -98,6 +109,7 @@ export function IceCreamHarness() {
   }
 
   function newThread() {
+    if (discovery.id) discovery.open();
     setDraft("");
     setSnapshotId(undefined);
     setGalleryPackId(undefined);
@@ -116,6 +128,7 @@ export function IceCreamHarness() {
         setSnapshotId(undefined);
         setGalleryPackId(undefined);
         setMobilePane("primary");
+        if (discovery.id) discovery.open();
         resetWorkspace();
         setFocusKey((value) => value + 1);
         if (window.matchMedia("(max-width: 730px)").matches) setCollapsed(true);
@@ -123,7 +136,7 @@ export function IceCreamHarness() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [resetWorkspace]);
+  }, [resetWorkspace, discovery.id, discovery.open]);
 
   function pickEpisode(episode: Episode) {
     workspace.chooseEpisode(episode);
@@ -132,7 +145,19 @@ export function IceCreamHarness() {
     focusComposer();
   }
 
+  function promoteEpisode(episode: Episode) {
+    discovery.open();
+    workspace.newThread();
+    pickEpisode(episode);
+  }
+
+  function openDiscovery(id: string) {
+    workspace.navigate("morning");
+    discovery.open(id);
+  }
+
   function openPack(selected: Pack, canvas = true) {
+    if (discovery.id) discovery.open();
     if (selected.piSessionId !== thread.sessionId || mode !== "studio") setDraft("");
     workspace.openPack(selected);
     setMobilePane(canvas ? "companion" : "primary");
@@ -236,6 +261,22 @@ export function IceCreamHarness() {
   );
   const chatActions = { packs: packById, busy: running || working, onSave: workspace.saveChanges };
   const demoBadge = demo && <span className="ops-tag" data-tone="orange">演示</span>;
+  const board = <DiscoveryCards board={discovery.board} issue={demo ? "" : discovery.issue}
+    onOpen={openDiscovery} onRefresh={() => void discovery.refresh()} />;
+  const taskSheet = discovery.task && discovery.board
+    ? <DiscoveryTask key={discovery.task.id} task={discovery.task} mode={discovery.board.mode} actor={discovery.board.actor}
+        provider={preferences.provider} onProvider={preferences.pick} onTask={discovery.setTask} onBack={() => discovery.open()}
+        onPromotion={promoteEpisode} onRefresh={async () => {
+          const result = await discovery.refresh(discovery.id);
+          return result?.selected ?? result?.tasks.find(item => item.id === discovery.id);
+        }} />
+    : <div className="ops-discovery-thread" data-testid="discovery-deep-link">
+        <button type="button" className="ops-discovery-text ops-discovery-back" onClick={() => discovery.open()}>
+          <ArrowLeft width={16} height={16} />清晨简报
+        </button>
+        <p className="ops-discovery-notice" role="status">{discovery.issue
+          || (discovery.board ? "找不到此待办，或剧集追更尚未开启。" : "正在读取邮件关联的待办…")}</p>
+      </div>;
 
   return (
     <main className="ops-shell" data-testid="ops-shell">
@@ -282,8 +323,9 @@ export function IceCreamHarness() {
                 {themeControl}</>}><h2>{modeLabels[mode]}</h2></PanelHeader>
               {warningBanner}
               {mode === "morning" && (
-                <div className="ops-content-scroll"><MorningBrief brief={brief} packs={packs} provider={currentProvider} onEpisode={pickEpisode}
-                  onGallery={() => navigate("gallery")} onInsights={() => navigate("insights")} /></div>
+                <div className="ops-content-scroll" key={discoveryOpen ? discovery.id : "brief"}>{discoveryOpen ? taskSheet
+                  : <MorningBrief brief={brief} packs={packs} provider={currentProvider} onEpisode={pickEpisode}
+                    discovery={board} onGallery={() => navigate("gallery")} onInsights={() => navigate("insights")} />}</div>
               )}
               {mode === "studio" && <ChatThread key={workspace.key} turns={thread.turns} mode="studio" blank={studioBlank} onOpen={openPackById} {...chatActions} />}
               {mode === "insights" && (
@@ -294,7 +336,7 @@ export function IceCreamHarness() {
                   {thread.turns.some((turn) => turn.mode === "insights") && <ChatThread key={workspace.key} turns={thread.turns} mode="insights" onOpen={openPackById} {...chatActions} />}
                 </div>
               )}
-              <div className="ops-composer">{prompt}</div>
+              {!discoveryOpen && <div className="ops-composer">{prompt}</div>}
             </section>
             {mode === "studio" && (
               <aside className="ops-window ops-panel ops-companion-pane ops-studio" data-testid="studio-pane">

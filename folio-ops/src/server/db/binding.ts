@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { OpsStore } from "../../contracts/ops-types";
+import { argsByOperation, discoveryRpc } from "../discovery/persistence";
+import { localDiscovery } from "./discovery";
 import { databaseBridgeBodyLimit, databaseBridgeUrl } from "./bridge";
 import { errorResponse, readJson } from "./http";
 import { localStore } from "./local-store";
@@ -7,7 +9,7 @@ import { withDatabase } from "./postgres";
 import { parseOps } from "./validation";
 
 const record = z.record(z.string(), z.unknown());
-const argsByMethod = {
+const storeArgs = {
   list: z.union([z.tuple([]), z.tuple([record])]),
   get: z.tuple([z.string()]),
   saveDraft: z.tuple([record]),
@@ -20,7 +22,22 @@ const argsByMethod = {
   ]),
 } satisfies Record<keyof OpsStore, z.ZodType>;
 
-const rpcRequest = z.strictObject({ method: z.enum(Object.keys(argsByMethod) as (keyof OpsStore)[]), args: z.array(z.unknown()) });
+const argsByMethod = { ...storeArgs, discovery: z.tuple([discoveryRpc]) };
+const rpcRequest = z.strictObject({
+  method: z.enum(Object.keys(argsByMethod) as (keyof typeof argsByMethod)[]), args: z.array(z.unknown()),
+});
+
+async function runOperation(connectionString: string, method: keyof typeof argsByMethod, args: unknown[]) {
+  if (method === "discovery") {
+    const [{ operation, args: discoveryArgs }] = parseOps(argsByMethod.discovery, args);
+    const execute = localDiscovery[operation] as (...params: unknown[]) => Promise<unknown>;
+    const validated = parseOps(argsByOperation[operation] as z.ZodType<unknown[]>, discoveryArgs);
+    return withDatabase(connectionString, () => execute(...validated));
+  }
+  const execute = localStore[method] as (...params: unknown[]) => Promise<unknown>;
+  const validated = parseOps(storeArgs[method] as z.ZodType<unknown[]>, args);
+  return withDatabase(connectionString, () => execute(...validated));
+}
 
 export async function handleDatabase(request: Request, connectionString: string): Promise<Response> {
   if (request.url !== databaseBridgeUrl || request.method !== "POST") {
@@ -28,10 +45,7 @@ export async function handleDatabase(request: Request, connectionString: string)
   }
   try {
     const { method, args } = parseOps(rpcRequest, await readJson(request, databaseBridgeBodyLimit));
-    // The tuple schemas check the wire shape. Each store operation validates its own domain values.
-    const operation = localStore[method] as (...params: unknown[]) => Promise<unknown>;
-    const validated = parseOps(argsByMethod[method] as z.ZodType<unknown[]>, args);
-    const result = await withDatabase(connectionString, () => operation(...validated));
+    const result = await runOperation(connectionString, method, args);
     return Response.json({ result: result ?? null }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     const response = errorResponse(error);
