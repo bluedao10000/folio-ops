@@ -1,3 +1,4 @@
+import { Newsroom } from "./Newsroom";
 import type { ReactNode } from "react";
 import { ArrowRight, Calendar, GraphUp, MediaImage, ViewGrid } from "iconoir-react";
 import type { Brief, Episode, Pack, Provider } from "@/src/contracts/ops-types";
@@ -31,8 +32,9 @@ export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onI
             <i className={`ops-model-dot ${provider}`} aria-hidden="true" /><span>{modelLabel}</span>
           </span>
         </div>
-        <h1>今天想让读者和谁聊聊？</h1>
+        <h1>今日运营</h1>
       </div>
+      <Newsroom/>
       <div className="ops-brief-grid">
         <div className="ops-kpi"><span>昨日发布 · 首轮试聊</span><strong>{reported ? formatNumber(totals.guestTurn1Users) : "—"}{reported > 0 && <small> 人</small>}</strong>
           <p>{reported ? `开聊率 ${formatRate(totals.guestTurn1Users, totals.clicks)}` : brief ? "暂无归因回执" : "正在读取简报"}</p></div>

@@ -1,0 +1,4 @@
+* * * * * root /bin/bash /opt/folio-ops/newsroom/newsroom-loop.sh 2>&1 | /usr/bin/logger -t folio-editor
+* * * * * root /bin/bash /opt/folio-ops/newsroom/publish-loop.sh 2>&1 | /usr/bin/logger -t folio-publisher
+12,42 * * * * root cd /opt/folio-ops/newsroom && /usr/bin/flock -w 240 /run/folio-publish.lock python3 publish-editions.py --health 2>&1 | /usr/bin/logger -t folio-health
+8 * * * * root cd /opt/folio-ops/newsroom && /usr/bin/flock -w 240 /run/folio-publish.lock python3 editorial-feedback.py 2>&1 | /usr/bin/logger -t folio-feedback

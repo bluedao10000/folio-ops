@@ -6,7 +6,7 @@ import { z } from "zod";
 import { checkStoredImage, objects, signImageUpload } from "../db/objects";
 import { timeouts } from "../timeouts";
 import { boundedJson, isDemo, magpie, OpsError, upstreamSignal } from "./config";
-import { imageRequest } from "./media";
+import { imageRequest } from "./image-request";
 import { record } from "./validation";
 
 const model = "codex/gpt-image-2";

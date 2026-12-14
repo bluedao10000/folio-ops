@@ -778,3 +778,8 @@ body {
 .ops-routing-summary { margin: 12px 0; font-weight: 600; color: var(--ink); }
 .ops-routing-help { margin: 6px 0 10px; font-size: 13px; color: var(--ink-2); }
 .ops-discovery-group > .ops-discovery-subsection { margin: 6px 0 6px 16px; }
+.newsroom{border:1px solid #859ccc42;border-radius:18px;padding:22px;margin:16px 0;line-height:1.6;overflow-wrap:anywhere}
+.newsroom h2{font-size:19px}.newsroom p{margin:9px 0;font-size:14px}.newsroom small{font-size:13px;color:#76bffc}
+.newsroom summary,.newsroom button,.newsroom select{cursor:pointer;padding:8px 0}
+.newsroom select,.newsroom button{border-radius:9px;background:#6599ee22;color:inherit;padding:7px 14px;margin:8px 8px 0 0}
+.newsroom details{max-height:420px;overflow:auto}.edition-row{border-top:1px solid #859ccc42;padding:12px 0;font-size:14px}
