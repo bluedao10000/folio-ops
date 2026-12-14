@@ -53,6 +53,10 @@ export interface Task {
   rank?: number;
   rankDelta?: number;
   reason?: string;
+  japanDate?: string;
+  japanReady?: boolean;
+  automationFailures?: number;
+  automationError?: string;
   nonRegular?: boolean;
   historical?: boolean;
   autoLane?: import("./triage").Lane;

@@ -339,7 +339,7 @@ export async function fetchEpisodes(
           source_episode_number: item.ep, source_sort: item.sort,
         } },
         { ...context, record_key: `${episodeId}:schedule`, kind: "schedule", payload: {
-          air_date: jpDate, source_air_date: clean(item.airdate, 40),
+          regular: !special && !duplicate && !delayed, air_date: jpDate, source_air_date: clean(item.airdate, 40),
           status: delayed ? "delayed" : !jpDate ? "undated" : jpDate < today ? "date_passed" : jpDate === today ? "today" : "scheduled",
           precision: jpDate ? "date" : "unknown",
         } },
@@ -361,6 +361,8 @@ export async function fetchEpisodes(
       source: proof ? "bangumi-data" : "bangumi", sourceUrl: proof?.url ?? url, summary,
       airedAt: local?.airedAt ?? proof?.airedAt, releaseRevision: local?.revision || undefined,
       hasCatalogueCopy: local?.hasCatalogueCopy,
+      japanDate: jpDate,
+      japanReady: !!jpDate && jpDate < today && !special && !duplicate && !delayed && !regions?.ambiguous && !local?.hasCatalogueCopy && !local?.withdrawn && !local?.live || undefined,
       nonRegular: nonRegular || undefined,
       historical: jpDate && Date.parse(today) - Date.parse(jpDate) > 365 * 86400000 || undefined,
       reason: reviewReason, existingOnly, preserveDomestic: !regionalChecked && !postponed && !conflict && !special && !duplicate,

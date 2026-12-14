@@ -16,6 +16,7 @@ const config: NextConfig = {
   outputFileTracingIncludes: {
     "/api/chat": piRuntime,
     "/api/discovery": piRuntime,
+    "/api/internal/discovery/run": piRuntime,
   },
   outputFileTracingExcludes: {
     // The standalone server uses system Chromium. The bundled browser remains available to the local demo.

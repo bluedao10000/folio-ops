@@ -50,7 +50,7 @@ const groups = [
 function TaskCard({ task, open }: { task: Task; open(id: string): void }) {
   const title = taskTitle(task);
   const time = shanghaiTime(task.airedAt);
-  const details = guidance(task) ?? taskRank(task) ?? (time ? `${time} · 国内播出`
+  const details = task.automationError ?? (task.status === "published" && task.japanDate ? "日本 " + task.japanDate + (time ? " · 国内 " + time : " · 国内待核实") : undefined) ?? guidance(task) ?? taskRank(task) ?? (time ? `${time} · 国内播出`
     : task.kind === "mapping" ? "核对 Bangumi 对应季度" : "核对正片分集来源");
   return (
     <a className="ops-discovery-card" data-testid="discovery-task" data-task-id={task.id} data-status={routeReview(task) ?? task.status}

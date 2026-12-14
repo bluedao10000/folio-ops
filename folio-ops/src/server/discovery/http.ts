@@ -56,7 +56,7 @@ export async function requestJson<T>(
 }
 
 const discovery = new Set(["inventory", "ingest"]);
-const editor = new Set(["bind", "state", "save", "preview", "publish", "withdraw"]);
+const editor = new Set(["bind", "state", "save", "preview", "publish-japan", "publish", "withdraw"]);
 const safeMessages: Record<number, string> = {
   400: "内容参数无效",
   401: "内容服务认证失败",

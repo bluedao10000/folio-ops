@@ -88,6 +88,10 @@ async function saveCandidates(
       version: old?.version ?? 1,
       updatedAt: old?.updatedAt ?? now,
     }));
+    if (old?.automationFailures && old.summary === next.summary && old.japanDate === next.japanDate && next.japanReady && !next.assignee) {
+      next.automationFailures = old.automationFailures;
+      if (old.automationError) next.automationError = old.automationError;
+    }
     const lane = routeReview(next);
     if (lane) next.autoLane = lane;
     else delete next.autoLane;

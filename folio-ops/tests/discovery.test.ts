@@ -400,3 +400,36 @@ test("routine reviews are silent, then become actionable exactly once when proof
     }
   });
 });
+
+test("Japanese releases leave old, special, unreleased and owned chapters alone", async () => {
+  const { candidates } = await import("../src/server/editor/japan");
+  const task: Task = { id: "episode:1:2", work: "show", title: "剧集", episode: 2, chapter: "episode-2",
+    externalWorkId: "1", externalEpisodeId: "2", japanReady: true, japanDate: "2025-12-11",
+    version: 1, updatedAt: start, status: "review", kind: "episode" };
+  const next = { ...task, id: "episode:1:3", chapter: "episode-3", episode: 3 };
+  assert.deepEqual(candidates([next, task]), [task]);
+  assert.deepEqual(candidates([next, { ...task, assignee: alice }]), []);
+  for (const change of [{ japanReady: false }, { historical: true }, { nonRegular: true }, { hasCatalogueCopy: true },
+    { releaseRevision: 1 }, { automationError: "review" }]) assert.deepEqual(candidates([{ ...task, ...change }]), []);
+  assert.equal(task.airedAt, undefined);
+});
+
+test("explicit recipient pins delivery and rejects other queued addresses", async context => {
+  const { sendMail } = await import("../src/server/discovery/mail");
+  const old = { ...process.env };
+  context.after(() => { process.env = old; });
+  Object.assign(process.env, { OPS_DISCOVERY_MAIL_ENABLED: "1", OPS_DISCOVERY_SINGLE_RECIPIENT: alice,
+    OPS_DISCOVERY_MAIL_FROM: "ops@example.test", OPS_DISCOVERY_ORIGIN: "https://ops.test", OPS_DISCOVERY_RESEND_API_KEY: "fake" });
+  const sends: string[][] = [];
+  context.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    sends.push(JSON.parse(String(init.body)).to);
+    return Response.json({ id: "test" });
+  });
+  const db = { mailReady: async () => true, mailWarning: async () => {}, beginDelivery: async () => {}, finishDelivery: async () => {},
+    deliveries: async (_: string, recipients: string[]) => {
+      assert.deepEqual(recipients,[alice]);
+      return [alice,bob].map(recipient => ({ recipient, id: recipient, tasks: [{id:"task",title:"test"}], taskCount:1 }));
+    } };
+  await sendMail(db as unknown as typeof localDiscovery,start,new AbortController().signal);
+  assert.deepEqual(sends,[[alice]]);
+});

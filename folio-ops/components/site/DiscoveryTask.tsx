@@ -36,6 +36,7 @@ function TaskDetails({ task }: { task: Task }) {
   return (
     <div className="ops-discovery-details">
       {task.summary && <p>{task.summary}</p>}
+      {task.japanDate && <p>日本播出日 {task.japanDate} · 国内{task.airedAt ? shanghaiTime(task.airedAt) : "尚无分集凭据"}</p>}
       {task.reason && <p>{task.reason}</p>}
       {task.status === "review" && <p>{guidance(task)}</p>}
       <div className="ops-discovery-meta">

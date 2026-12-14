@@ -21,6 +21,11 @@ export function mailEnabled(): boolean {
 }
 
 async function allowlist(signal: AbortSignal): Promise<string[]> {
+  const pinned = process.env.OPS_DISCOVERY_SINGLE_RECIPIENT;
+  if (pinned !== undefined) {
+    if (!z.email().max(254).safeParse(pinned).success) throw new SourceError(0);
+    return [pinned];
+  }
   const account = process.env.OPS_DISCOVERY_ACCESS_ACCOUNT_ID?.trim();
   const id = process.env.OPS_DISCOVERY_ACCESS_GROUP_ID?.trim();
   const token = process.env.OPS_DISCOVERY_ACCESS_API_TOKEN?.trim();
@@ -93,6 +98,11 @@ export async function sendMail(db: DiscoveryStore, now: string, signal: AbortSig
       return;
     }
     if (!delivery.tasks.length) {
+      await finish("canceled");
+      return;
+    }
+    if (process.env.OPS_DISCOVERY_SINGLE_RECIPIENT && (delivery.recipient !== process.env.OPS_DISCOVERY_SINGLE_RECIPIENT ||
+        delivery.payload && (delivery.payload.to.length !== 1 || delivery.payload.to[0] !== delivery.recipient))) {
       await finish("canceled");
       return;
     }
