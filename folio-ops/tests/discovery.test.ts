@@ -128,7 +128,9 @@ test("discovery isolates shadow and active, finds missing episodes below top 20,
           sites: [{ site: "bangumi", id: "31" }, {
             site: "platform", id: "abc", begin: "2025-12-01T10:00:00+08:00",
             episodes: [{ externalEpisodeId: "3111", episode: 11, status: "aired", airedAt: "2025-12-12T12:00:00+08:00",
-              url: "https://platform.test/episode/11" }],
+              url: "https://platform.test/episode/11" },
+              // Conflicting IDs require intervention, missing evidence alone stays in tracking.
+              ...[13, 14, 15].map(ep => ({ externalEpisodeId: String(3100 + ep), episode: ep + 100, status: "scheduled" }))],
           }],
         }],
       });
@@ -360,5 +362,41 @@ test("mail batches share compact task previews and retry the original payload", 
     assert.equal(retry.taskCount, 36);
     assert.equal(retry.tasks[0].id, "episode:1:101");
     assert.deepEqual(retry.payload, payload);
+  });
+});
+
+test("routine reviews are silent, then become actionable exactly once when proof arrives", async context => {
+  const { routeReview } = await import("../src/contracts/triage");
+  const candidate = { id: "episode:42:88", work: "show", kind: "episode" as const, title: "剧集",
+    chapter: "opening", episode: 1, externalEpisodeId: "88", status: "review" as const, reason: "暂缺国内分集播出凭据" };
+  const task = { ...candidate, version: 1, updatedAt: start };
+  assert.equal(routeReview(task), "tracking");
+  assert.equal(routeReview({ ...task, historical: true }), "archive");
+  assert.equal(routeReview({ ...task, historical: true, hasCatalogueCopy: true }), "catalogue");
+  assert.equal(routeReview({ ...task, assignee: alice }), undefined);
+  assert.equal(routeReview({ ...task, reason: "地区排期匹配存在冲突" }), undefined);
+  const special = { ...task, episode: undefined, reason: "特别篇、总集篇或集号不明确" };
+  assert.equal(routeReview(special), undefined);
+  assert.equal(routeReview({ ...special, nonRegular: true }), "extra");
+  const mapping = { ...task, kind: "mapping" as const, reason: "活跃作品尚未绑定可核实的 Bangumi 条目" };
+  assert.equal(routeReview(mapping), undefined);
+  assert.equal(routeReview({ ...mapping, work: "tidepost" }), "original");
+  const pg = await startPostgres();
+  context.after(pg.stop);
+  await withDatabase(pg.url, async () => {
+    await migrate();
+    for (const minute of [0, 1, 2, 3]) {
+      const now = later(minute).toISOString();
+      const run = await localDiscovery.start("active", now);
+      assert(run);
+      const [job] = await localDiscovery.claim("active", run, now, "calendar", 1);
+      const ready = { ...candidate, status: "pending" as const, reason: undefined, airedAt: start, sourceUrl: "https://example.test/1" };
+      await localDiscovery.complete("active", run, job, { now, nextAt: later(minute + 1).toISOString(), tasks: [minute < 2 ? candidate : ready] });
+      await localDiscovery.finish("active", run, now);
+      const row = await localDiscovery.task("active", candidate.id);
+      assert.equal(row?.autoLane, minute < 2 ? "tracking" : undefined);
+      assert.equal(row?.version, minute < 2 ? 1 : 2);
+      assert.equal((await pool.query("SELECT * FROM discovery.mail_events")).rows.length, minute < 2 ? 0 : 1);
+    }
   });
 });

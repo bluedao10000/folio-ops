@@ -53,6 +53,9 @@ export interface Task {
   rank?: number;
   rankDelta?: number;
   reason?: string;
+  nonRegular?: boolean;
+  historical?: boolean;
+  autoLane?: import("./triage").Lane;
   hasCatalogueCopy?: boolean;
   source?: "bangumi" | "bangumi-data";
   assignee?: string;

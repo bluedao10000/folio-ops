@@ -316,7 +316,8 @@ export async function fetchEpisodes(
     const jpDate = dateOnly(item.airdate ?? undefined);
     const summary = clean(item.desc, 2200);
     const bgmStatus = clean(item.status, 40).toLowerCase();
-    const special = !number || /(?:总集篇|總集篇|総集編|recap)/iu.test(`${item.name ?? ""} ${item.name_cn ?? ""}`);
+    const nonRegular = item.type > 0 || /(?:总集篇|總集篇|総集編|recap)/iu.test(`${item.name ?? ""} ${item.name_cn ?? ""}`);
+    const special = !number || nonRegular;
     const duplicate = !!number && ((matches.get(number) ?? 0) > 1 || ambiguous.has(number));
     const delayed = ["delayed", "postponed", "cancelled", "canceled"].includes(bgmStatus);
     const matched = regions?.episodes.filter((entry) => entry.externalEpisodeId === episodeId) ?? [];
@@ -360,6 +361,8 @@ export async function fetchEpisodes(
       source: proof ? "bangumi-data" : "bangumi", sourceUrl: proof?.url ?? url, summary,
       airedAt: local?.airedAt ?? proof?.airedAt, releaseRevision: local?.revision || undefined,
       hasCatalogueCopy: local?.hasCatalogueCopy,
+      nonRegular: nonRegular || undefined,
+      historical: jpDate && Date.parse(today) - Date.parse(jpDate) > 365 * 86400000 || undefined,
       reason: reviewReason, existingOnly, preserveDomestic: !regionalChecked && !postponed && !conflict && !special && !duplicate,
     });
   }

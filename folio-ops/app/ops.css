@@ -774,3 +774,7 @@ body {
   .ops-discovery-fields { grid-template-columns: minmax(0, 1fr); }
   .ops-discovery-diff-row dl { grid-template-columns: minmax(0, 1fr); }
 }
+
+.ops-routing-summary { margin: 12px 0; font-weight: 600; color: var(--ink); }
+.ops-routing-help { margin: 6px 0 10px; font-size: 13px; color: var(--ink-2); }
+.ops-discovery-group > .ops-discovery-subsection { margin: 6px 0 6px 16px; }

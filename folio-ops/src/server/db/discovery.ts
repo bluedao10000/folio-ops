@@ -1,3 +1,4 @@
+import { routeReview } from "../../contracts/triage";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "../../contracts/discovery";
@@ -87,6 +88,9 @@ async function saveCandidates(
       version: old?.version ?? 1,
       updatedAt: old?.updatedAt ?? now,
     }));
+    const lane = routeReview(next);
+    if (lane) next.autoLane = lane;
+    else delete next.autoLane;
     if (old) {
       if (isDeepStrictEqual(old, next)) continue;
       next.version++;
@@ -94,11 +98,11 @@ async function saveCandidates(
     }
     values.push({ id: candidate.id, value: next, hot_qualified_at: newlyHot ? now : undefined });
     if (mode !== "active" || !unresolved.has(status)) continue;
-    if (candidate.kind === "episode" && !old) {
+    if (candidate.kind === "episode" && !lane && (!old || routeReview(old))) {
       events.push(baseline ? {
         key: `initial:${candidate.id}`, batch_key: "initial", kind: "initial", task_id: candidate.id, ready_at: "infinity",
       } : {
-        key: `episode:${candidate.id}`, batch_key: `episodes:${run}`, kind: "episode", task_id: candidate.id, ready_at: now,
+        key: `episode:${candidate.id}:${next.version}`, batch_key: `episodes:${run}`, kind: "episode", task_id: candidate.id, ready_at: now,
       });
     } else if (newlyHot) {
       events.push({
@@ -273,7 +277,8 @@ export const localDiscovery: DiscoveryStore = {
         "SELECT last_success_at,inventory_failures,inventory_error,mail_warning FROM discovery.runs WHERE mode=$1", [mode]),
       pool.query<{ value: Task }>(`
         SELECT value FROM discovery.tasks WHERE mode=$1
-        ORDER BY CASE WHEN value->>'status' IN ('pending','review','claimed') THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN value->>'status'='review' AND value ? 'autoLane' THEN 1
+          WHEN value->>'status' IN ('pending','review','claimed') THEN 0 ELSE 2 END,
           value->>'updatedAt' DESC,id LIMIT 1000`, [mode]),
       pool.query<{ kind: string; last_error: string; title: string | null }>(`
         SELECT kind,last_error,work->>'title' AS title FROM discovery.jobs
@@ -348,7 +353,7 @@ export const localDiscovery: DiscoveryStore = {
           SELECT gen_random_uuid(),$1,email,'[]'::jsonb,'queued',$2 FROM unnest($3::text[]) AS email
           WHERE EXISTS (
             SELECT 1 FROM discovery.mail_events e JOIN discovery.tasks t ON t.mode='active' AND t.id=e.task_id
-            WHERE e.batch_key=$1 AND t.value->>'status'=ANY($4::text[])
+            WHERE e.batch_key=$1 AND NOT (t.value ? 'autoLane') AND t.value->>'status'=ANY($4::text[])
           )
           ON CONFLICT (batch_key,recipient) DO NOTHING`,
         [batch.key, now, recipients, batch.kind === "initial" ? ["pending", "review", "claimed"] : ["pending", "review"]]);
@@ -378,7 +383,7 @@ export const localDiscovery: DiscoveryStore = {
           FROM discovery.mail_events e JOIN discovery.tasks t ON t.mode='active' AND t.id=e.task_id
           JOIN discovery.mail_batches b ON b.key=e.batch_key
           WHERE e.batch_key IN (SELECT batch_key FROM leased WHERE provider_id IS NULL)
-            AND (t.value->>'status' IN ('pending','review') OR b.kind='initial' AND t.value->>'status'='claimed')
+            AND NOT (t.value ? 'autoLane') AND (t.value->>'status' IN ('pending','review') OR b.kind='initial' AND t.value->>'status'='claimed')
         ), previews AS (
           SELECT batch_key,max(total)::int AS total,jsonb_agg(item ORDER BY position) AS tasks
           FROM ranked_tasks WHERE position<=35 GROUP BY batch_key

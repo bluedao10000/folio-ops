@@ -77,6 +77,7 @@ async function mutate<T>(
   if (!lease) return { task };
   try {
     const { value, result } = await apply(task);
+    delete value.autoLane;
     value.version = task.version + 1;
     value.updatedAt = new Date().toISOString();
     const updated = await store.finalize(input, lease, value);

@@ -1,3 +1,4 @@
+import { guidance, lanes, routeReview } from "@/src/contracts/triage";
 import { ArrowLeft, ArrowUpRight, Calendar, CheckCircle, MediaImage, MessageText, Sparks, WarningCircle } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
 import type { Board, EditorialState, Task } from "@/src/contracts/discovery";
@@ -36,6 +37,7 @@ function TaskDetails({ task }: { task: Task }) {
     <div className="ops-discovery-details">
       {task.summary && <p>{task.summary}</p>}
       {task.reason && <p>{task.reason}</p>}
+      {task.status === "review" && <p>{guidance(task)}</p>}
       <div className="ops-discovery-meta">
         {task.airedAt && <span><Calendar width={14} height={14} />{shanghaiTime(task.airedAt)} · 国内播出</span>}
         {task.externalWorkId && <span>Bangumi 条目 {task.externalWorkId}</span>}
@@ -255,9 +257,10 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
     setMessage(result.state.live ? `已发布到 Folio · 修订 ${result.state.releaseRevision}` : `已从 Folio 撤回 · 修订 ${result.state.releaseRevision}`);
   }
 
-  const canClaim = canAct && !task.assignee && ["pending", "review", "published", "withdrawn"].includes(task.status);
+  const lane = routeReview(task);
+  const canClaim = lane !== "original" && lane !== "extra" && canAct && !task.assignee && ["pending", "review", "published", "withdrawn"].includes(task.status);
   const canIgnore = canAct && ["pending", "review", "claimed"].includes(task.status);
-  const canBind = canAct && task.kind !== "episode" && ["pending", "review", "claimed"].includes(task.status);
+  const canBind = !lane && canAct && task.kind !== "episode" && ["pending", "review", "claimed"].includes(task.status);
   const canVerify = canAct && task.kind === "episode" && task.status === "review" && Boolean(task.episode && task.externalEpisodeId);
   const canTest = !blocked && Boolean(editor?.draftRevision && !dirty && scene?.id);
   const canPublish = canTest && Boolean(preview?.opening) && (!editor?.live || editor.releasedDraftRevision !== editor.draftRevision);
@@ -276,7 +279,7 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
       <div className="ops-discovery-message">
         <span className="ops-pi-avatar" aria-hidden="true">π</span>
         <div className="ops-discovery-bubble">
-          <h3>{task.kind === "hot" ? "发现一个热门候选" : task.kind === "mapping" ? "需要核对作品绑定" : "本集核对资料"}</h3>
+          <h3>{lane ? lanes[lane] : task.kind === "hot" ? "发现一个热门候选" : task.kind === "mapping" ? "需要核对作品绑定" : "本集核对资料"}</h3>
           <TaskDetails task={task} />
           {canClaim || canIgnore ? <div className="ops-discovery-actions">
             {canClaim && <BoardAction id="claim" disabled={Boolean(busy)} onClick={() => void perform({ action: "claim" })}>领取待办</BoardAction>}
@@ -297,7 +300,7 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
       {canBind && <div className="ops-discovery-message">
         <span className="ops-pi-avatar" aria-hidden="true">π</span>
         <div className="ops-discovery-bubble" data-testid="discovery-mapping">
-          <h3>{task.kind === "hot" ? "收录并追更" : "绑定对应季度"}</h3>
+          <h3>{lane ? lanes[lane] : task.kind === "hot" ? "收录并追更" : "绑定对应季度"}</h3>
           <p>先确认这是同一部作品的同一季，再保存绑定。</p>
           <fieldset disabled={Boolean(busy)}>
             <div className="ops-discovery-fields">
@@ -320,7 +323,7 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
           </div>
         </div>
       </div>}
-      {task.kind === "episode" && task.status === "review" && <div className="ops-discovery-message" data-testid="discovery-review">
+      {!lane && task.kind === "episode" && task.status === "review" && <div className="ops-discovery-message" data-testid="discovery-review">
         <span className="ops-pi-avatar" aria-hidden="true">π</span>
         <div className="ops-discovery-bubble">
           <h3>核实国内已播时间</h3>
