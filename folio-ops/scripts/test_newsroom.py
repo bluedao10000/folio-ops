@@ -1,12 +1,38 @@
 from runpy import run_path
 from pathlib import Path
 import unittest, os
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 with patch.dict(os.environ, {"FOLIO_SITE_DOMAIN": "example.com"}):
     decision = run_path(str(Path(__file__).with_name("editorial-feedback.py")))[
         "decision"
     ]
+
+
+class PublicationSignal(unittest.TestCase):
+    def test_signal_tracks_publication_and_manifest_and_is_idempotent(self):
+        signal = run_path(str(Path(__file__).with_name("translation-signal.py")))["signal"]
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            manifest = folder / "public" / "editions.json"
+            marker = folder / "translation.signal"
+            signal(folder, b"first")
+            self.assertFalse(marker.exists())
+            manifest.parent.mkdir()
+            manifest.write_text("{}")
+            signal(folder, b"first")
+            initial = marker.read_bytes()
+            modified = marker.stat().st_mtime_ns
+            signal(folder, b"first")
+            self.assertEqual(marker.stat().st_mtime_ns, modified)
+            signal(folder, b"second")
+            self.assertNotEqual(initial, marker.read_bytes())
+            revised = marker.read_bytes()
+            manifest.write_text('{"episode":1}')
+            signal(folder, b"second")
+            self.assertNotEqual(revised, marker.read_bytes())
+            self.assertRegex(marker.read_text().strip(), "^[a-f0-9]{64}$")
 
 
 class Feedback(unittest.TestCase):

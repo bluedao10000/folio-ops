@@ -17,3 +17,7 @@
 每小时按日聚合读者允许统计时的阅读、问题位置、首轮和第二轮事件，编辑部不保存读者标识和提问原文。标题测试在两组各有至少 200 次按日去重的曝光后比较。低样本继续收集。复核失败的决定项每日最多发送一封摘要给指定的运营邮箱。
 
 在项目目录运行 npm run check、npm test、python3 scripts/test_newsroom.py、npm run build、npm run check:public。生产回滚应保留版本和日志，先暂停调度，再切回上个应用镜像。需要回到原目录展示时可以移除 Player 的清单配置。
+
+## 已发布新番的三语同步
+
+publish-loop.sh 在生成公开版本后调用 translation-signal.py。把两个脚本及 translation-model.sh、translation-model.mjs 一起安装在 /opt/folio-ops/newsroom，保留原有发布锁。translation.signal 只保存公开版本清单与已发布任务状态的组合摘要。模型脚本由授权发布机通过 SSH 调用，使用 Ops 容器已有的 Magpie 配置。只传公开文案和术语，不传草稿、凭证或用户资料。翻译端故障不撤销已完成的中文发布。发布机的安装和回滚步骤见 folio-global-reader/docs/episode-translations.md。
