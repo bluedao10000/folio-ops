@@ -61,7 +61,7 @@ export const briefSchema = z.object({
 export const packUpdatesSchema = z.object({ packs: z.array(pack) });
 
 export const modeLabels: Record<Mode, string> = {
-  morning: "清晨简报", studio: "视觉创作室", gallery: "视觉画廊", insights: "试聊复盘",
+  morning: "运营简报", studio: "创作室", gallery: "画廊", insights: "复盘",
 };
 export const providerLabels: Record<Provider, string> = { gemini: "Gemini", openai: "OpenAI" };
 const defaultImageModels = {

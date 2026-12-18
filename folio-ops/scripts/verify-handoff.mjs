@@ -111,7 +111,7 @@ const fixture = createServer(async (req, res) => {
                       url: "https://platform.example.test/episode/12",
                     },
                   ]
-                : [],
+                : [{ externalEpisodeId: externalEpisode, episode: 13, status: "scheduled" }],
             },
           ],
         },
@@ -427,7 +427,8 @@ try {
   assert.equal(await baseline(), before);
   assert.equal(sent.length, 0);
   console.info("PASS · simulated week in shadow, three bound works + new hot candidate, no source writes or mail");
-  // A typical schedule provides a season, not individual CN air times.
+  // Missing local dates are tracked automatically. A mismatched episode number
+  // requires an editor, so it should produce a mail link into the manual task view.
   provideAirtime = false;
   await start(process.execPath, [next], env, site + "/api/discovery");
   const headers = { authorization: auth, origin: site };
@@ -446,6 +447,7 @@ try {
   assert(initial, "No task for subject outside calendar top 20: " + JSON.stringify((await board()).warnings));
   assert.equal(initial.chapter, chapter);
   assert.equal(initial.status, "review");
+  assert.equal(initial.reason, "地区排期匹配存在冲突");
   assert.equal((await latest()).items[0].episode, 11);
   await tick();
   assert.equal((await board()).tasks.filter((t) => t.work === work && t.episode === 12).length, 1);

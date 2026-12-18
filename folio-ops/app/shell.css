@@ -1,0 +1,254 @@
+.ops-shell {
+  --ops-page: #fff;
+  --shell-sidebar: #f7f7f7;
+  --shell-hover: #ebebeb;
+  --shell-active: #e7e7e7;
+  --shell-line: #ededed;
+  display: flex;
+  position: relative;
+  height: 100dvh;
+  background: var(--ops-page);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.52;
+}
+
+.dark .ops-shell {
+  --ops-page: #1b1b1b;
+  --shell-sidebar: #222;
+  --shell-hover: #2d2d2d;
+  --shell-active: #343434;
+  --shell-line: #303030;
+}
+
+.ops-shell button { cursor: pointer; }
+.ops-shell button:disabled { cursor: default; }
+.ops-shell svg { flex-shrink: 0; }
+.ops-shell :is(button, a, summary, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ops-stage, .ops-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ops-stage {
+  position: relative;
+  flex: 1;
+}
+
+.ops-panel {
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ops-panel.ops-companion-pane { border-inline-start: 1px solid var(--shell-line); }
+.ops-stage[data-mode="morning"] .ops-content-scroll { display: flex; flex-direction: column; }
+
+.ops-panel-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 56px;
+  padding: 6px 18px;
+}
+
+.ops-panel-title, .ops-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ops-panel-title h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.ops-panel-header .ops-icon-button {
+  width: 34px;
+  height: 34px;
+  flex-basis: 34px;
+}
+
+.ops-panel-header .ops-theme { border: 0; background: transparent; }
+.ops-panel-header :is(.ops-theme, .ops-brief-toggle):hover { background: var(--shell-hover); }
+.ops-panel-header .ops-brief-toggle { color: var(--ink-2); }
+.ops-demo { color: var(--ink-2); font-size: 11px; white-space: nowrap; }
+
+.ops-sidebar {
+  z-index: 30;
+  display: flex;
+  flex: 0 0 226px;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px 11px 12px;
+  background: var(--shell-sidebar);
+  color: var(--ink);
+}
+
+.ops-sidebar-brand {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  margin-bottom: 10px;
+  padding-inline: 9px 2px;
+}
+
+.ops-sidebar-brand strong, .ops-mobile-brand {
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ops-sidebar .ops-sidebar-toggle {
+  width: 34px;
+  height: 34px;
+  flex-basis: 34px;
+}
+
+.ops-new-button, .ops-nav-button, .ops-recent {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.ops-new-button {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+  background: var(--shell-hover);
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.ops-new-button kbd {
+  margin-inline-start: auto;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 450;
+  white-space: nowrap;
+}
+
+.ops-nav {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ops-nav-button, .ops-recent { color: var(--ink-2); }
+.ops-sidebar :is(.ops-nav-button, .ops-recent, .ops-sidebar-toggle):hover { background: var(--shell-hover); color: var(--ink); }
+.ops-sidebar :is(.ops-new-button:hover, [aria-current]) { background: var(--shell-active); color: var(--ink); }
+
+.ops-recents {
+  min-height: 0;
+  margin: 22px -3px 0;
+  padding: 0 3px 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.ops-recents h2 {
+  margin: 0 9px 5px;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ops-recent > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ops-stage .ops-sidebar-open,
+.ops-mobile-brand,
+.ops-rail-backdrop,
+.ops-panel-header .ops-mobile-toggle { display: none; }
+
+.ops-studio-welcome h2 { font-size: 21px; }
+
+@media (min-width: 731px) {
+  .ops-panel-header .ops-brief-toggle[aria-expanded="false"] { display: none; }
+  .ops-sidebar[data-collapsed="true"] { flex-basis: 54px; padding-inline: 8px; }
+  .ops-sidebar[data-collapsed="true"] :is(.ops-sidebar-copy, .ops-recents) { display: none; }
+  .ops-sidebar[data-collapsed="true"] :is(.ops-sidebar-brand, .ops-new-button, .ops-nav-button) {
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+
+@media (min-width: 731px) and (max-width: 1080px) {
+  .ops-sidebar { flex-basis: 196px; }
+}
+
+@media (min-width: 1001px) {
+  .ops-stage[data-mode="studio"][data-split="true"] .ops-primary-pane { flex: 0 0 clamp(350px, 41%, 630px); }
+  .ops-stage[data-mode="insights"] .ops-studio { flex: 0 0 min(40%, 480px); }
+  .ops-dock { flex: 0 0 clamp(340px, 36%, 460px); }
+}
+
+@media (max-width: 1000px) {
+  .ops-panel-header .ops-canvas-close { display: none; }
+  .ops-panel-header .ops-mobile-toggle { display: inline-flex; min-height: 36px; }
+  .ops-stage[data-split="true"][data-mobile-pane="companion"] .ops-primary-pane,
+  .ops-stage[data-split="true"][data-mobile-pane="primary"] .ops-companion-pane { display: none; }
+  .ops-stage[data-split="true"] :is(.ops-primary-pane, .ops-companion-pane) {
+    flex: 1 1 0%;
+    border-inline-start: 0;
+  }
+}
+
+@media (max-width: 730px) {
+  .ops-sidebar { display: none; }
+  .ops-sidebar[data-mobile-open="true"] {
+    position: absolute;
+    inset: 0 auto 0 0;
+    display: flex;
+    width: min(18rem, calc(100% - 3rem));
+    padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+    box-shadow: 12px 0 36px rgb(0 0 0 / 0.16);
+  }
+
+  .ops-sidebar :is(.ops-new-button, .ops-nav-button, .ops-recent) { min-height: 44px; }
+  .ops-sidebar .ops-sidebar-toggle { width: 44px; height: 44px; flex-basis: 44px; }
+  .ops-rail-backdrop {
+    position: absolute;
+    z-index: 29;
+    inset: 0;
+    display: block;
+    width: 100%;
+    border: 0;
+    background: rgb(0 0 0 / 0.32);
+  }
+
+  .ops-stage .ops-sidebar-open {
+    position: absolute;
+    z-index: 2;
+    inset: 6px auto auto 6px;
+    display: inline-flex;
+    width: 44px;
+    height: 44px;
+  }
+
+  .ops-mobile-brand { display: inline; }
+  .ops-panel-header { gap: 4px; padding-inline: 55px 7px; }
+  .ops-panel-actions { gap: 4px; }
+  .ops-panel-header .ops-icon-button { width: 44px; height: 44px; flex-basis: 44px; }
+  .ops-panel-header :is(.ops-brief-toggle, .ops-mobile-toggle) { min-height: 44px; padding-inline: 7px; }
+}

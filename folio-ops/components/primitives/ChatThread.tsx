@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowRight, Check, MediaImage, WarningCircle } from "iconoir-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowRight, MediaImage, WarningCircle } from "iconoir-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Mode, Pack, PackChange } from "@/src/contracts/ops-types";
 import type { Turn } from "../site/useOps";
 import { packLabels, postLink } from "../site/ops-data";
@@ -53,27 +53,27 @@ function PackAction({ changes, packs, busy, onSave }: ActionProps & { changes: P
 }
 
 function AgentReply({ turn, onOpen, ...actions }: ActionProps & { turn: Turn; onOpen(id: string): void }) {
-  const thinking = !turn.ended && !turn.text && !turn.tools.length;
+  const { ended, result, text, tools } = turn;
+  const activeTool = tools.findLast(({ phase }) => phase === "start");
+  const error = turn.error || (ended === "error" ? "本轮处理失败。" : "");
   return (
-    <div className="ops-agent-reply">
-      <div className="ops-agent-byline"><span className="ops-pi-avatar" aria-hidden="true">π</span><strong>Pi</strong>
-        {thinking && <span className="ops-thinking">正在处理</span>}</div>
-      {turn.tools.length > 0 && (
-        <div className="ops-trace">
-          <div className="ops-trace-heading">工具步骤 <span>{turn.tools.filter(({ phase }) => phase === "end").length} / {turn.tools.length}</span></div>
+    <div className="ops-agent-reply" role="group" aria-label="助手回复">
+      {ended && tools.length > 0 && (
+        <details className="ops-trace">
+          <summary>工具步骤（{tools.length}）</summary>
           <ul>
-            {turn.tools.map((step, index) => (
+            {tools.map((step, index) => (
               <li key={`${step.tool}:${index}`}>
-                <span className="ops-trace-state" data-phase={step.phase === "start" && turn.ended ? "stopped" : step.phase}>
-                  {step.phase === "end" ? <Check width={13} height={13} /> : step.phase === "error" || turn.ended ? <WarningCircle width={13} height={13} /> : <span className="ops-spinner" />}
-                </span>
                 <span>{step.label}</span>
+                <span className="ops-trace-state" data-phase={step.phase}>
+                  {step.phase === "end" ? "已完成" : step.phase === "error" ? "出错" : "未完成"}
+                </span>
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       )}
-      {turn.text && <p className="ops-agent-text">{turn.text}{!turn.ended && <span className="stream-caret is-streaming" />}</p>}
+      {text && <p className="ops-agent-text">{text}</p>}
       {turn.hooks && (
         <details className="ops-hooks">
           <summary>剧集钩子 · {turn.hooks.workTitle}</summary>
@@ -82,43 +82,98 @@ function AgentReply({ turn, onOpen, ...actions }: ActionProps & { turn: Turn; on
           {turn.hooks.questions.length > 0 && <p>{turn.hooks.questions.join("　")}</p>}
         </details>
       )}
-      {turn.error && <p className="ops-message-error" role="alert"><WarningCircle width={16} height={16} />{turn.error}</p>}
-      {turn.ended === "stopped" && <p className="ops-muted">已停止此轮。</p>}
-      {turn.result && <button type="button" className="ops-chat-pack" onClick={() => onOpen(turn.result!.packId)}>
-        <MediaImage width={16} height={16} /><span>{turn.result.title}</span><ArrowRight width={15} height={15} />
+      {error && <p className="ops-message-error" role="alert"><WarningCircle width={16} height={16} aria-hidden="true" />{error}</p>}
+      {ended === "stopped" && <p className="ops-thread-stopped" role="status">已停止此轮。</p>}
+      {result && <button type="button" className="ops-chat-pack" onClick={() => onOpen(result.packId)}>
+        <MediaImage width={16} height={16} aria-hidden="true" /><span>{result.title}</span><ArrowRight width={15} height={15} aria-hidden="true" />
       </button>}
-      {turn.ended === "done" && turn.actions?.map((changes, index) => <PackAction key={index} changes={changes} {...actions} />)}
+      {ended === "done" && turn.actions?.map((changes, index) => <PackAction key={index} changes={changes} {...actions} />)}
+      {!ended && (
+        <p className="ops-thread-progress" role="status">
+          <span className="ops-thread-spinner" aria-hidden="true" />
+          <span>{activeTool?.label ?? (text ? "正在回复" : "正在处理")}</span>
+        </p>
+      )}
     </div>
   );
 }
 
-export function ChatThread({ turns, mode, blank, onOpen, ...actions }: ActionProps & {
-  turns: Turn[]; mode: Mode; blank?: ReactNode; onOpen(id: string): void;
+function nearLatest(area: HTMLDivElement) {
+  return area.scrollHeight - area.scrollTop - area.clientHeight <= 12;
+}
+
+export function ChatThread({ turns, mode, blank, leading, onOpen, ...actions }: ActionProps & {
+  turns: Turn[]; mode: Mode; blank?: ReactNode; leading?: ReactNode; onOpen(id: string): void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
+  const content = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const previousId = useRef<number>(undefined);
+  const [showLatest, setShowLatest] = useState(false);
   const current = turns.filter((turn) => turn.mode === mode);
   const last = current.at(-1);
+  const hasTurns = Boolean(last);
+
+  useLayoutEffect(() => {
+    const area = scroll.current;
+    if (!last || !area?.clientHeight) return;
+    if (previousId.current !== last.id) {
+      previousId.current = last.id;
+      following.current = true;
+    }
+    if (following.current) area.scrollTop = area.scrollHeight;
+    setShowLatest(!nearLatest(area));
+  }, [last]);
 
   useEffect(() => {
     const area = scroll.current;
-    if (stick.current && area) area.scrollTop = area.scrollHeight;
-  }, [last]);
+    const body = content.current;
+    if (!hasTurns || !area || !body) return;
+    const observer = new ResizeObserver((entries) => {
+      if (!area.clientHeight) return;
+      if (following.current && entries.some(({ target }) => target === area)) area.scrollTop = area.scrollHeight;
+      setShowLatest(!nearLatest(area));
+    });
+    observer.observe(area);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [hasTurns]);
+
+  function jumpToLatest() {
+    const area = scroll.current;
+    if (!area) return;
+    following.current = true;
+    area.scrollTop = area.scrollHeight;
+    area.focus({ preventScroll: true });
+    setShowLatest(false);
+  }
 
   return (
-    <div ref={scroll} className="ops-thread-scroll" onScroll={(event) => {
-      const el = event.currentTarget;
-      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    }}>
-      <div className="ops-thread">
-        {!current.length && blank}
-        {current.map((turn) => (
-          <div className="ops-turn" key={turn.id}>
-            <div className="ops-user-msg">{turn.selection && <blockquote>{turn.selection}</blockquote>}{turn.prompt}</div>
-            <AgentReply turn={turn} onOpen={onOpen} {...actions} />
-          </div>
-        ))}
+    <div className="ops-thread-frame">
+      <div ref={scroll} className="ops-thread-scroll" role="region" aria-label="对话区" tabIndex={0} onScroll={(event) => {
+        const area = event.currentTarget;
+        if (!hasTurns || !area.clientHeight) return;
+        following.current = nearLatest(area);
+        setShowLatest(!following.current);
+      }}>
+        <div ref={content}>
+          {leading}
+          {(hasTurns || blank) && <div className="ops-thread">
+            {!hasTurns && blank}
+            {current.map((turn) => (
+              <div className="ops-turn" key={turn.id}>
+                <div className="ops-user-msg" role="group" aria-label="你的消息">
+                  {turn.selection && <blockquote>{turn.selection}</blockquote>}{turn.prompt}
+                </div>
+                <AgentReply turn={turn} onOpen={onOpen} {...actions} />
+              </div>
+            ))}
+          </div>}
+        </div>
       </div>
+      {hasTurns && showLatest && <button type="button" className="ops-button ops-thread-latest" onClick={jumpToLatest}>
+        <ArrowDown width={15} height={15} aria-hidden="true" />返回最新消息
+      </button>}
     </div>
   );
 }

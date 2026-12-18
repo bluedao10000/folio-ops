@@ -1,0 +1,173 @@
+.ops-composer {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  padding: 8px 22px 16px;
+}
+.ops-composer::before {
+  position: absolute;
+  inset: -12px 0 auto;
+  height: 13px;
+  background: linear-gradient(transparent, var(--ops-page, var(--page)));
+  pointer-events: none;
+  content: "";
+}
+.ops-composer-dock { padding-inline: 12px; }
+.ops-prompt-wrap { position: relative; width: min(100%, 44rem); margin-inline: auto; }
+.ops-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 2px 7px oklch(0.2 0.02 260 / 0.05);
+}
+.ops-prompt:focus-within { border-color: color-mix(in oklch, var(--ink-2) 35%, var(--line)); }
+.ops-prompt textarea {
+  display: block;
+  width: 100%;
+  min-height: 37px;
+  max-height: clamp(48px, 22dvh, 132px);
+  padding: 7px 7px 8px;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+}
+.ops-prompt textarea::placeholder { color: var(--ink-2); }
+.ops-prompt-details { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; padding-inline: 6px; }
+.ops-prompt-details:not(:has(.ops-prompt-context, .ops-reference-status)) { display: none; }
+.ops-prompt-context {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 6px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.ops-prompt-context > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-prompt-context button { display: grid; flex: 0 0 18px; height: 18px; place-items: center; border-radius: 4px; }
+.ops-prompt-context button:hover { background: var(--hover-2); color: var(--ink); }
+.ops-prompt-reference { display: inline-flex; align-items: center; padding: 1px 3px; border-radius: 5px; }
+/* Clicks on the portaled label must reach the button, not the hidden picker. */
+.ops-prompt-reference > span { pointer-events: none; }
+.ops-prompt-reference:not(:has(.ops-reference-status)) { display: none; }
+.ops-prompt-reference:hover { background: var(--hover); }
+.ops-reference-status { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); font-size: 11px; }
+.ops-reference-status[data-attention="true"] { color: color-mix(in oklch, var(--orange) 52%, var(--ink)); }
+.ops-prompt-toolbar { display: flex; min-width: 0; align-items: center; gap: 3px; }
+.ops-prompt-toolbar .ops-icon-button { width: 29px; height: 29px; flex-basis: 29px; border-radius: 50%; }
+.ops-prompt-toolbar .ops-icon-button[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.ops-prompt-shortcut { font-size: 15px; }
+.ops-prompt-model-trigger {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 29px;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 7px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  text-align: left;
+  font-size: 12px;
+  font-weight: 550;
+}
+.ops-prompt-model-trigger:hover, .ops-prompt-model-trigger[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.ops-prompt-model-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-send {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  margin-inline-start: auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--page);
+}
+.ops-send:not(:disabled):hover { background: color-mix(in oklch, var(--ink) 83%, var(--surface)); }
+.ops-send:disabled { background: var(--field); color: var(--ink-2); }
+.ops-prompt-popover {
+  position: fixed;
+  z-index: 30;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+.ops-prompt-popover[hidden] { display: none; }
+.ops-prompt-options { display: grid; gap: 11px; padding: 12px; }
+.ops-prompt-section, .ops-references, .ops-reference-library { display: grid; min-width: 0; gap: 6px; }
+.ops-references { gap: 11px; }
+.ops-prompt-field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; }
+.ops-prompt-field-label { font-size: 12px; font-weight: 600; }
+.ops-style-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.ops-style-pills button, .ops-prompt-popover select, .ops-reference-upload input:not([type="file"]), .ops-reference-file {
+  min-height: 29px;
+  padding: 3px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+.ops-style-pills button:not(:disabled):hover, .ops-reference-file[data-disabled="false"]:hover { background: var(--hover); }
+.ops-style-pills button[aria-pressed="true"] { border-color: var(--ink-2); background: var(--hover); }
+.ops-style-pills button:disabled, .ops-prompt-popover :is(input, select):disabled, .ops-reference-file[data-disabled="true"] { opacity: 0.65; }
+.ops-prompt-models, .ops-completion { display: grid; gap: 2px; }
+.ops-prompt-models button, .ops-completion button {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  text-align: left;
+}
+.ops-prompt-models button { justify-content: space-between; }
+.ops-prompt-models button > span { overflow-wrap: anywhere; }
+.ops-prompt-models button:hover, .ops-prompt-models button[aria-pressed="true"],
+.ops-completion button:hover, .ops-completion button[aria-selected="true"] { background: var(--hover); }
+.ops-completion button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-completion :is(small, p), .ops-reference-library small { color: var(--ink-2); }
+.ops-completion small { margin-inline-start: auto; font-size: 11px; }
+.ops-completion code { flex-shrink: 0; font-size: 11px; }
+.ops-completion p { padding: 6px 8px; }
+.ops-reference-library small { font-size: 11px; }
+.ops-reference-library [role="alert"] { color: var(--red); }
+.ops-reference-upload { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ops-reference-upload input:not([type="file"]) { width: min(100%, 132px); }
+.ops-reference-file { position: relative; display: inline-flex; align-items: center; gap: 3px; }
+.ops-reference-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ops-reference-file input[type="file"] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.ops-reference-file input[type="file"]:disabled { opacity: 0; cursor: default; }
+.ops-thumbs { display: flex; gap: 6px; max-width: 100%; overflow-x: auto; padding: 3px; }
+.ops-thumbs button { position: relative; flex: none; overflow: hidden; padding: 0; border: 2px solid transparent; border-radius: 7px; }
+.ops-thumbs button[aria-pressed="true"] { border-color: var(--accent); }
+.ops-thumbs img { display: block; width: 52px; height: 40px; object-fit: cover; }
+.ops-thumbs b { position: absolute; right: 0; bottom: 0; padding-inline: 4px; background: var(--tooltip-bg); color: var(--tooltip-fg); font-size: 11px; }
+
+@media (max-width: 640px) {
+  .ops-composer { padding-inline: 10px; padding-bottom: 10px; }
+  .ops-prompt { padding-inline: 8px; }
+  .ops-prompt textarea { font-size: 16px; }
+  .ops-completion small { font-size: 10px; }
+}
+@media (max-height: 450px) {
+  .ops-composer { padding-block: 4px 8px; }
+}

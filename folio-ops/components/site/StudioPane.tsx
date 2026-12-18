@@ -1,7 +1,7 @@
 "use client";
 
-import { Expand, Link as LinkIcon, MediaImage, OpenNewWindow, RefreshDouble, Sparks, SunLight, Text, TextSize, Xmark, ZoomIn, ZoomOut } from "iconoir-react";
-import { useEffect, useRef, useState } from "react";
+import { Expand, Link as LinkIcon, MediaImage, NavArrowDown, OpenNewWindow, RefreshDouble, Sparks, SunLight, Text, TextSize, Xmark, ZoomIn, ZoomOut } from "iconoir-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { usesBase, styleLabels, type Asset, type Pack, type PackChange, type Provider } from "@/src/contracts/ops-types";
 import { channelLabels, imageAssets, mediaPath, packName, providerLabels, safeLink } from "./ops-data";
 import { PackActions, PackBadge } from "./PackActions";
@@ -76,7 +76,7 @@ function Slide({ asset, position, onOpen }: { asset?: Asset; position: 1 | 2; on
   const label = position === 1 ? "主视觉海报" : "角色试聊截图";
   return (
     <figure className="ops-slide">
-      <figcaption><strong>{label}</strong><span>{position === 1 ? "3:4 · 高清" : "1080 × 1440"}</span></figcaption>
+      <figcaption>{label}</figcaption>
       {src && failed !== src ? (
         <button type="button" className="ops-slide-frame" data-testid={position === 1 ? "poster-primary" : "poster-alternate"}
           aria-label={`查看${label}原图`} title={`查看${label}原图`} onClick={() => onOpen({ src, label })}>
@@ -90,20 +90,22 @@ function Slide({ asset, position, onOpen }: { asset?: Asset; position: 1 | 2; on
 }
 
 export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish, onRegenerate, onSave }: {
-  pack?: Pack; running: boolean; working?: boolean; snapshot?: boolean;
+  pack: Pack; running: boolean; working?: boolean; snapshot?: boolean;
   onEdit?(instruction: string): void; onPolish?(selection: string): void; onRegenerate?(provider: Provider): void;
   onSave?(changes: PackChange[]): Promise<boolean>;
 }) {
-  const copy = pack?.assets.find(({ slot }) => slot === "social_copy");
+  const copy = pack.assets.find(({ slot }) => slot === "social_copy");
   const title = useRef<HTMLHeadingElement>(null);
   const body = useRef<HTMLParagraphElement>(null);
   const [selected, setSelected] = useState<{ packId: string; text: string }>();
   const [picture, setPicture] = useState<Picture>();
   const [notice, setNotice] = useState("");
-  const link = safeLink(pack?.link.targetUrl);
+  const [refineOpen, setRefineOpen] = useState(false);
+  const refineId = useId();
+  const link = safeLink(pack.link.targetUrl);
 
   useEffect(() => {
-    if (snapshot || !pack?.id) return;
+    if (snapshot) return;
     const trackSelection = () => {
       const selection = window.getSelection();
       const text = selection?.toString();
@@ -114,7 +116,7 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
     };
     document.addEventListener("selectionchange", trackSelection);
     return () => document.removeEventListener("selectionchange", trackSelection);
-  }, [copy?.copyBody, copy?.copyTitle, pack?.id, snapshot]);
+  }, [copy?.copyBody, copy?.copyTitle, pack.id, snapshot]);
 
   async function copyLink() {
     if (!link) return;
@@ -126,13 +128,6 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
     }
   }
 
-  if (!pack) return (
-    <div className="ops-canvas ops-canvas-empty" data-testid="pack-canvas" aria-busy={running}>
-      <div className="ops-slides"><Slide position={1} onOpen={setPicture} /><Slide position={2} onOpen={setPicture} /></div>
-      <p className="ops-canvas-hint">{running ? "Pi 正在制作双图…" : "选一集，制作海报和角色试聊截图。"}</p>
-    </div>
-  );
-
   const [meme, dialogue] = imageAssets(pack);
   const selection = selected?.packId === pack.id ? selected.text : undefined;
   const alternate = pack.selectedProvider === "gemini" ? "openai" : "gemini";
@@ -142,32 +137,43 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
     <div className="ops-studio-workspace">
       <div className="ops-canvas" data-testid="pack-canvas">
         <div className="ops-pack-heading">
-          <div><p>{packName(pack)} · {channelLabels[pack.link.channel]} · {styleLabels[pack.visualStyle]}</p><h2>{pack.title}</h2></div>
+          <div><h2>{pack.title}</h2><p>{packName(pack)} · {channelLabels[pack.link.channel]} · {styleLabels[pack.visualStyle]}</p></div>
           <PackBadge status={pack.status} />
         </div>
         <div className="ops-slides"><Slide asset={meme} position={1} onOpen={setPicture} /><Slide asset={dialogue} position={2} onOpen={setPicture} /></div>
         {picture && <PosterLightbox picture={picture} onClose={() => setPicture(undefined)} />}
         {!snapshot && (
-          <section className="ops-refine" aria-label="海报精修">
-            <h3 className="ops-section-label">局部精修</h3>
-            <div>
-              {usesBase(pack.visualStyle) ? <form key={pack.id} onSubmit={event=>{
-                event.preventDefault();
-                const title = String(new FormData(event.currentTarget).get("title")).trim();
-                if (title) onEdit?.("排版 " + title);
-              }}>
-                <input name="title" aria-label="海报标题" defaultValue={pack.title} maxLength={20} required disabled={busy}/>
-                <button className="ops-button ops-secondary" disabled={busy}>仅重新排版 · 不生图</button>
-              </form> : refinements.map(({ id, icon: Icon, label, instruction }) => (
-                <button key={id} type="button" className="ops-button ops-secondary" data-testid={`edit-${id}`} disabled={busy || !meme}
-                  onClick={() => onEdit?.(instruction)}><Icon width={14} height={14} />{label}</button>
-              ))}
-              <button type="button" className="ops-button ops-secondary" disabled={busy}
-                onClick={() => onRegenerate?.(pack.selectedProvider)}>同模型重出</button>
-              <button type="button" className="ops-button ops-alt-button" data-testid="regenerate-alternate"
-                disabled={busy} onClick={() => onRegenerate?.(alternate)}>
-                <RefreshDouble width={14} height={14} />{providerLabels[alternate]} 同题重出
-              </button>
+          <section className="ops-refine" aria-label="海报工具">
+            <button type="button" className="ops-button ops-canvas-disclosure" data-testid="refine-toggle"
+              aria-controls={refineId} aria-expanded={refineOpen} onClick={() => setRefineOpen((open) => !open)}>
+              精修与重出 <NavArrowDown width={14} height={14} aria-hidden="true" />
+            </button>
+            <div id={refineId} className="ops-refine-content" hidden={!refineOpen}>
+              {usesBase(pack.visualStyle) ? (
+                <form key={pack.id} className="ops-refine-layout" onSubmit={(event) => {
+                  event.preventDefault();
+                  const layoutTitle = String(new FormData(event.currentTarget).get("title")).trim();
+                  if (layoutTitle) onEdit?.("排版 " + layoutTitle);
+                }}>
+                  <input name="title" aria-label="海报标题" defaultValue={pack.title} maxLength={20} required disabled={busy} />
+                  <button type="submit" className="ops-button ops-secondary" disabled={busy}>仅重新排版 · 不生图</button>
+                </form>
+              ) : (
+                <div className="ops-refine-buttons">
+                  {refinements.map(({ id, icon: Icon, label, instruction }) => (
+                    <button key={id} type="button" className="ops-button ops-secondary" data-testid={`edit-${id}`} disabled={busy || !meme}
+                      onClick={() => onEdit?.(instruction)}><Icon width={14} height={14} aria-hidden="true" />{label}</button>
+                  ))}
+                </div>
+              )}
+              <div className="ops-refine-buttons">
+                <button type="button" className="ops-button ops-secondary" disabled={busy}
+                  onClick={() => onRegenerate?.(pack.selectedProvider)}>同模型重出</button>
+                <button type="button" className="ops-button ops-secondary" data-testid="regenerate-alternate"
+                  disabled={busy} onClick={() => onRegenerate?.(alternate)}>
+                  <RefreshDouble width={14} height={14} aria-hidden="true" />{providerLabels[alternate]} 同题重出
+                </button>
+              </div>
             </div>
           </section>
         )}

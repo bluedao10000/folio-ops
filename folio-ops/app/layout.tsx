@@ -2,6 +2,11 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
 import "./ops.css";
+import "./shell.css";
+import "./welcome.css";
+import "./composer.css";
+import "./thread.css";
+import "./canvas.css";
 
 export const metadata: Metadata = {
   title: "Folio Ops · 时光视觉工作台",

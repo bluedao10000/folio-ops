@@ -1,7 +1,7 @@
 "use client";
 
-import { Archive, Check, Download, Link as LinkIcon, OpenNewWindow } from "iconoir-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Archive, Check, Download, Link as LinkIcon, NavArrowDown, OpenNewWindow } from "iconoir-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { Pack, PackChange } from "@/src/contracts/ops-types";
 import { exportPack } from "./export-pack";
 import { imageAssets, mediaPath, packLabels, packTones, postLink } from "./ops-data";
@@ -17,6 +17,8 @@ export function PackActions({ pack, busy = false, archive = false, onSave }: {
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const publishId = useId();
   const exportRequest = useRef<AbortController | null>(null);
   const readyToExport = imageAssets(pack).every((asset) => Boolean(mediaPath(asset?.mediaUrl)));
   const canPublish = pack.status === "DRAFT" || pack.status === "APPROVED";
@@ -31,7 +33,10 @@ export function PackActions({ pack, busy = false, archive = false, onSave }: {
     try {
       if (await onSave([{ packId: pack.id, version: pack.version, status, externalPostUrl }])) {
         setNotice(status === "PUBLISHED" ? "发布链接已登记" : packLabels[status]);
-        if (status === "PUBLISHED") setUrl("");
+        if (status === "PUBLISHED") {
+          setPublishOpen(false);
+          setUrl("");
+        }
       }
     } catch (error) {
       setIssue(error instanceof Error ? error.message : "无法保存图文包");
@@ -69,22 +74,28 @@ export function PackActions({ pack, busy = false, archive = false, onSave }: {
   return (
     <div className="ops-pack-actions">
       <div className="ops-canvas-actions">
-        <button type="button" className="ops-button ops-primary" data-testid="draft-export" disabled={!readyToExport || exporting} onClick={download}>
-          <Download width={15} height={15} /><span>{exporting ? "正在导出…" : "导出双图 ZIP"}</span>
+        <button type="button" className="ops-button ops-primary ops-export" data-testid="draft-export" disabled={!readyToExport || exporting} onClick={download}>
+          <Download width={15} height={15} aria-hidden="true" /><span>{exporting ? "正在导出…" : "导出双图 ZIP"}</span>
         </button>
         {onSave && pack.status === "DRAFT" && (
           <button type="button" className="ops-button ops-secondary" data-testid="finalize-pack" disabled={busy} onClick={() => void save("APPROVED")}>
-            <Check width={15} height={15} />定稿
+            <Check width={15} height={15} aria-hidden="true" />定稿
           </button>
         )}
         {onSave && archive && pack.status !== "ARCHIVED" && (
-          <button type="button" className="ops-button ops-secondary" disabled={busy} onClick={() => void save("ARCHIVED")}>
-            <Archive width={15} height={15} />归档
+          <button type="button" className="ops-button ops-canvas-disclosure" disabled={busy} onClick={() => void save("ARCHIVED")}>
+            <Archive width={15} height={15} aria-hidden="true" />归档
+          </button>
+        )}
+        {onSave && canPublish && (
+          <button type="button" className="ops-button ops-canvas-disclosure" data-testid="publish-toggle"
+            aria-controls={publishId} aria-expanded={publishOpen} onClick={() => setPublishOpen((open) => !open)}>
+            发布链接 <NavArrowDown width={14} height={14} aria-hidden="true" />
           </button>
         )}
       </div>
       {onSave && canPublish && (
-        <form className="ops-publish" onSubmit={publish}>
+        <form id={publishId} className="ops-publish" hidden={!publishOpen} onSubmit={publish}>
           <label>
             <LinkIcon width={15} height={15} aria-hidden="true" />
             <input type="url" aria-label="帖子链接" data-testid="publish-url" placeholder="粘贴已发布的帖子链接"

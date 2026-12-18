@@ -270,7 +270,7 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
   return (
     <article className="ops-discovery-thread" data-testid="discovery-detail" data-task-id={task.id} data-status={task.status}>
       <button type="button" className="ops-discovery-text ops-discovery-back" onClick={onBack} disabled={Boolean(busy)}>
-        <ArrowLeft width={16} height={16} />清晨简报
+        <ArrowLeft width={16} height={16} />运营简报
       </button>
       <header className="ops-discovery-thread-title">
         <span className="ops-discovery-task-status" data-status={task.status}>{taskStatus(task)}</span>

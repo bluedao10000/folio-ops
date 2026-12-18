@@ -1,0 +1,236 @@
+.ops-thread-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.ops-thread-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-gutter: stable both-edges;
+}
+
+.ops-thread-frame .ops-thread-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+.ops-thread {
+  --thread-gutter: clamp(12px, 4cqi, 24px);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(24px, 5cqi, 36px);
+  width: min(100%, calc(44rem + 2 * var(--thread-gutter)));
+  margin-inline: auto;
+  padding: clamp(18px, 4cqi, 28px) var(--thread-gutter) 24px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.ops-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ops-user-msg {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 9px 14px;
+  border-radius: 16px;
+  background: color-mix(in oklch, var(--surface), var(--ink) 7%);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-user-msg blockquote {
+  margin: 0 0 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.ops-agent-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-agent-reply:empty { display: none; }
+
+.ops-agent-text {
+  margin: 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.ops-thread-progress,
+.ops-thread-stopped {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-thread-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ops-thread-progress > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-thread-spinner {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 1.5px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: ops-thread-spin .8s linear infinite;
+}
+
+@keyframes ops-thread-spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-thread-spinner { animation: none; }
+}
+
+.ops-trace,
+.ops-hooks {
+  align-self: flex-start;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.ops-trace summary,
+.ops-hooks summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 6px;
+  margin-inline-start: -6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ops-trace summary:hover,
+.ops-hooks summary:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ops-trace ul,
+.ops-hooks > :not(summary) {
+  margin: 4px 0 4px 5px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line-strong);
+}
+
+.ops-trace li {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.ops-trace-state { flex-shrink: 0; }
+.ops-trace-state[data-phase="error"] { color: var(--red); }
+.ops-hooks ul li { list-style: disc inside; }
+
+.ops-message-error {
+  display: flex;
+  align-items: start;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--red-tint);
+  color: var(--ink);
+}
+
+.ops-message-error svg {
+  margin-top: 3px;
+  color: var(--red);
+}
+
+.ops-chat-pack {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 7px;
+  max-width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: start;
+  font-size: 13px;
+}
+
+.ops-chat-pack:hover { background: var(--hover); }
+
+.ops-thread-frame .ops-thread-latest {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 50%;
+  bottom: 14px;
+  translate: -50% 0;
+  min-height: 34px;
+  padding-inline: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+  white-space: nowrap;
+}
+
+.ops-thread-frame .ops-thread-latest:hover { background: var(--hover); }
+
+.ops-chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-block: clamp(10px, 4cqi, 32px);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ops-chat-empty h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(17px, 3.4cqi, 23px);
+  font-weight: 640;
+  line-height: 1.35;
+}
+
+.ops-chat-empty p { margin: 0; }
+
+.ops-chat-suggestion {
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--ink-2);
+  text-align: start;
+  font-size: 13px;
+}
+
+.ops-chat-suggestion:hover {
+  background: var(--hover-2);
+  color: var(--ink);
+}

@@ -94,17 +94,49 @@ async function exercise(page: Page) {
   await get("brief-episode").waitFor();
   const before = await readBrief();
   assert(before.demo && before.episodes.length > 0);
-  assert.match(await page.locator(".ops-brief-funnel").innerText(), /118/);
-  assert.match(await get("provider-openai").innerText(), /OpenAI · GPT-Image 2/);
-  assert.match(await get("provider-gemini").innerText(), /Gemini · Nano Banana 3/);
+  assert.equal(await page.locator('[data-testid="brief-episode"]:visible').count(), Math.min(3, before.episodes.length));
+  assert.equal(await page.locator(".ops-brief-funnel").isVisible(), false);
+  assert.equal(await get("visual-style-original").isVisible(), false);
+  assert.equal(await get("provider-gemini").isVisible(), false);
+  assert.match(await get("model-trigger").innerText(), /OpenAI/);
+  assert.equal(await page.locator(".ops-prompt-details").isVisible(), false);
+  assert.equal(await page.getByRole("button", { name: "运营简报", exact: true }).count(), 1);
   await capture("morning");
   await get("theme-toggle").click();
   assert(await page.locator("html.dark").count());
   await capture("morning-dark");
   await get("theme-toggle").click();
+  await get("prompt-input").fill("还没发出的选题");
+  await page.getByRole("button", { name: "收起侧栏" }).click();
+  await get("recent-pack").waitFor({ state: "hidden" });
+  await get("mode-morning").click();
+  assert.match(await page.locator(".ops-brief-funnel").innerText(), /118/);
+  await capture("report");
+  await get("brief-toggle").click();
+  assert.equal(await get("prompt-input").inputValue(), "还没发出的选题");
+  await page.getByRole("button", { name: "展开侧栏" }).click();
+  await get("recent-pack").waitFor();
+  await get("model-trigger").click();
+  assert.match(await get("provider-openai").innerText(), /OpenAI · GPT-Image 2/);
+  assert.match(await get("provider-gemini").innerText(), /Gemini · Nano Banana 3/);
+  await page.keyboard.press("Escape");
+  await get("provider-openai").waitFor({ state: "hidden" });
+  await get("prompt-input").fill("/pa");
+  await page.getByRole("option", { name: /\/pack/ }).waitFor();
+  await page.keyboard.press("Enter");
+  assert.equal((await get("prompt-input").inputValue()).trim(), "/pack");
   await get("prompt-input").fill("@");
   await page.getByRole("option", { name: /猫猫/ }).first().click();
+  await page.locator('[data-testid="prompt-input"]:focus').waitFor();
+  await page.getByRole("listbox", { name: "剧集建议" }).waitFor({ state: "hidden" });
+  assert.equal(await get("studio-pane").isVisible(), false, "no canvas for an empty conversation");
+  await get("options-trigger").click();
+  await page.getByLabel("投递渠道").waitFor();
+  await page.getByLabel("封面排版").waitFor();
+  await capture("composer-settings");
   await get("visual-style-micro_expression").click();
+  await page.keyboard.press("Escape");
+  await get("model-trigger").click();
   await get("provider-openai").click();
   const created = await send("画一张夜宴海报，提升开聊转化率");
   assert(created.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
@@ -135,6 +167,13 @@ async function exercise(page: Page) {
     if (image.slot === "slide_2_chat") assert.deepEqual([w, h], [1080, 1440]);
   }
   await capture("studio");
+  assert.equal(await get("edit-title").isVisible(), false);
+  assert.equal(await get("publish-url").isVisible(), false);
+  await get("canvas-close").click();
+  await get("studio-pane").waitFor({ state: "hidden" });
+  await capture("conversation");
+  await get("canvas-open").click();
+  await get("pack-canvas").waitFor();
   for (const id of ["poster-primary", "poster-alternate"]) {
     await get(id).click();
     const viewer = get("poster-lightbox");
@@ -166,7 +205,12 @@ async function exercise(page: Page) {
   assert.equal((await readBrief()).packs[0].status, "APPROVED");
   await get("finalize-pack").waitFor({ state: "hidden" });
   const url = "https://example.org/posts/banquet";
+  await get("publish-toggle").click();
   await get("publish-url").fill(url);
+  await get("publish-toggle").click();
+  await get("publish-url").waitFor({ state: "hidden" });
+  await get("publish-toggle").click();
+  assert.equal(await get("publish-url").inputValue(), url);
   await save("publish-pack");
   const published = (await readBrief()).packs[0];
   assert.equal(published.status, "PUBLISHED");
@@ -195,6 +239,7 @@ async function exercise(page: Page) {
   await get("insights").waitFor();
   await capture("insights");
   await get("mode-studio").click();
+  await get("model-trigger").click();
   await get("provider-gemini").click();
   const body = page.locator(".ops-copy-text").first();
   await body.evaluate(node => {
@@ -222,6 +267,7 @@ async function exercise(page: Page) {
   }
   let source = latest[0];
   for (const action of ["edit-title", "edit-lighting", "edit-copy"]) {
+    await get("refine-toggle").click();
     const edited = await chatAction(() => get(action).click());
     assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
     const next = (await readBrief()).packs[0];
@@ -234,6 +280,7 @@ async function exercise(page: Page) {
     source = next;
   }
   for (const provider of ["openai", "gemini"] as const) {
+    await get("refine-toggle").click();
     const rerun = await chatAction(() => get("regenerate-alternate").click());
     assert(rerun.some(e => e.type === "session" && e.provider === provider && e.sessionId === pack.piSessionId));
     assert(rerun.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
@@ -250,9 +297,12 @@ async function exercise(page: Page) {
     assert.equal(next.characterSlug, source.characterSlug);
     assert.equal(next.hookPrompt, source.hookPrompt);
     assert.deepEqual(packs.find(p => p.id === source.id), source);
+    await get("model-trigger").click();
     assert.equal(await get("provider-" + provider).getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Escape");
     source = next;
   }
+  await get("publish-toggle").click();
   await get("publish-url").fill("https://example.org/posts/second");
   await save("publish-pack");
   assert.equal((await readBrief()).packs[0].status, "PUBLISHED");
@@ -264,20 +314,65 @@ async function exercise(page: Page) {
   await capture("mobile-studio");
   await page.getByRole("button", { name: "画布", exact: true }).click();
   await get("slide-2").waitFor();
+  assert.equal(await get("canvas-close").isVisible(), false);
   await capture("mobile-canvas");
   await get("poster-primary").click();
   await get("poster-lightbox").waitFor();
   await get("lightbox-close").click();
+  await get("sidebar-open").click();
+  await get("mode-insights").waitFor();
+  await page.keyboard.press("Escape");
+  await get("mode-insights").waitFor({ state: "hidden" });
+  await get("sidebar-open").click();
   await get("mode-insights").click();
   await capture("mobile-insights");
+  await get("sidebar-open").click();
   await get("mode-gallery").click();
   await get("gallery-grid").waitFor();
   await capture("mobile-gallery");
   await get("gallery-view-table").click();
   await get("gallery-table").waitFor();
   await capture("mobile-table");
+  await get("sidebar-open").click();
   await get("mode-morning").click();
+  await page.locator(".ops-brief-funnel").waitFor();
+  await get("brief-toggle").click();
+  await get("prompt-input").waitFor();
   await capture("mobile");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await get("options-trigger").click();
+  await get("visual-style-free").waitFor();
+  await capture("mobile-settings");
+  await page.keyboard.press("Escape");
+  await get("brief-episode").click();
+  assert.match(await get("prompt-input").inputValue(), /@/);
+  await page.keyboard.press("Control+k");
+  await page.locator("#ops-welcome").waitFor();
+  assert.equal(await get("prompt-input").inputValue(), "");
+  await page.getByRole("button", { name: "选择剧集", exact: true }).click();
+  await page.getByRole("listbox", { name: "剧集建议" }).waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.locator(".ops-prompt-context").waitFor();
+  await get("options-trigger").click();
+  await page.getByLabel("参考图备注").fill("试用截图");
+  await page.getByLabel("上传截图").setInputFiles(join(artifacts, "mobile.png"));
+  await page.getByRole("button", { name: "试用截图" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /参考图 · 已选 1 张/ }).click();
+  assert.equal(await page.getByRole("button", { name: "试用截图" }).getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+
+  // The discovery service is disabled in demo mode. Exercise its pending state separately.
+  await page.route("**/api/newsroom", route => route.fulfill({ json: {
+    policy: { rollout: true, paused: false, calls: "4", images: "2", daily_images: 10, daily_calls: 20 },
+    rows: [{ work: "test", chapter: "ep-2", episode: 2, series: "样片", version: 1, stage: "decision", metrics: {} }],
+    history: [],
+  } }));
+  await page.reload();
+  await page.getByRole("button", { name: /编辑部 1 项待决策/ }).click();
+  await page.getByRole("button", { name: "暂缓", exact: true }).waitFor();
+  await capture("mobile-report");
   assert.deepEqual(errors, []);
 }
 

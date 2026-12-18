@@ -1,0 +1,321 @@
+.ops-welcome,
+.ops-brief-report {
+  width: min(100%, 44rem);
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 3vw, 1.5rem);
+}
+
+.ops-welcome {
+  display: grid;
+  min-height: 100%;
+  align-content: center;
+  padding-block: 2rem clamp(2rem, 10vh, 6rem);
+}
+
+.ops-welcome h1 {
+  margin: 0 0 1.4rem;
+  color: var(--ink);
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 640;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.ops-welcome-composer {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.ops-welcome-composer .ops-prompt {
+  min-height: 6.5rem;
+}
+
+.ops-welcome-episodes {
+  margin-top: 1rem;
+}
+
+.ops-episode-list,
+.ops-newsroom-history,
+.ops-brief-funnel ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-episode-link {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  width: 100%;
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  color: var(--ink-2);
+  text-align: start;
+}
+
+.ops-episode-link:hover,
+.ops-welcome-notice button:hover,
+.ops-brief-commands button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ops-episode-copy {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.75rem;
+  min-width: 0;
+}
+
+.ops-episode-copy strong {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 570;
+  overflow-wrap: anywhere;
+}
+
+.ops-episode-copy small {
+  flex: 1 1 11rem;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-episode-new {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ops-welcome-notice {
+  display: flex;
+  justify-content: center;
+  margin-top: 0.75rem;
+}
+
+.ops-welcome-notice button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-welcome-notice button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-brief-report {
+  display: grid;
+  gap: 1.3rem;
+  align-content: start;
+  padding-block: 2rem;
+}
+
+.ops-report-heading p {
+  margin: 0 0 0.2rem;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-report-heading h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 1.6rem;
+  font-weight: 640;
+}
+
+.ops-brief-report h2 {
+  margin: 0 0 0.35rem;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 640;
+}
+
+.ops-brief-report .ops-discovery-board {
+  margin: 0;
+}
+
+.ops-brief-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.9rem 0;
+  border-block: 1px solid var(--line);
+}
+
+.ops-brief-stats dt,
+.ops-brief-stats small {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-brief-stats dd {
+  display: grid;
+  margin: 0.25rem 0 0;
+}
+
+.ops-brief-stats strong {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-brief-funnel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-brief-funnel ol,
+.ops-brief-funnel li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.ops-brief-funnel b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+}
+
+.ops-brief-commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.ops-brief-commands button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0.25rem 0.65rem;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.ops-newsroom {
+  overflow-wrap: anywhere;
+}
+
+.ops-newsroom header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+
+.ops-newsroom header span,
+.ops-newsroom > p,
+.ops-newsroom-edition small,
+.ops-newsroom-history {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ops-newsroom > p,
+.ops-newsroom-edition p {
+  margin: 0 0 0.45rem;
+}
+
+.ops-newsroom details {
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-newsroom summary {
+  padding-block: 0.5rem;
+  cursor: pointer;
+}
+
+.ops-newsroom select,
+.ops-newsroom button {
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.ops-newsroom button:not(:disabled):hover {
+  background: var(--hover);
+}
+
+.ops-newsroom button:disabled {
+  opacity: 0.5;
+}
+
+.ops-newsroom-alert button,
+.ops-newsroom-edition button + button {
+  margin-inline-start: 0.45rem;
+}
+
+.ops-newsroom-editions,
+.ops-newsroom-history {
+  max-height: 25rem;
+  overflow: auto;
+  margin-top: 0.4rem;
+}
+
+.ops-newsroom-edition,
+.ops-newsroom-history li {
+  padding: 0.5rem 0.15rem;
+  border-top: 1px solid var(--line);
+}
+
+.ops-newsroom-edition button {
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 480px) {
+  .ops-welcome,
+  .ops-brief-report {
+    padding-inline: 1rem;
+  }
+
+  .ops-episode-copy {
+    display: grid;
+  }
+
+  .ops-brief-stats {
+    gap: 0.5rem;
+  }
+}
+
+@media (max-height: 570px) {
+  .ops-welcome {
+    padding-block: 1.25rem;
+  }
+
+  .ops-welcome h1 {
+    margin-block-end: 0.85rem;
+  }
+
+  .ops-welcome-episodes {
+    margin-top: 0.65rem;
+  }
+}
