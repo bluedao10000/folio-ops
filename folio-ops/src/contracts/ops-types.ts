@@ -54,6 +54,7 @@ export type Layout = keyof typeof layouts;
 export const usesBase = (style: VisualStyle) => ["original", "scene", "free"].includes(style);
 export interface VisualReference { id: string; label: string; kind: "frame" | "costume" | "standard"; chapterSlug: string }
 export interface ChatRequest {
+  models?: import("./model-selection").ModelSelection;
   referenceIds?: string[]; layout?: Layout;
   sessionId?: string; provider: Provider; message: string; mode: Mode;
   episode?: Episode; packId?: string; channel?: Channel; selection?: string;

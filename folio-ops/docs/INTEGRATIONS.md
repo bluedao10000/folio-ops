@@ -8,8 +8,8 @@
 
 ## 生成与排障
 
-- 编辑本轮选择一家模型服务。默认 OpenAI 为 gpt-5 与 gpt-image-2，Gemini 为 gemini-3.1-pro-preview 与 gemini-nano-banana-3。部署前核实账号能访问这些模型及其参数。可用 OPS_OPENAI_MODEL、OPS_GEMINI_MODEL 与对应的 OPS_*_IMAGE_MODEL 覆盖 ID。缺少凭据或模型不可用会报错，系统不会跨供应商重试。
-- Gemini 原生 generateContent 请求使用 HIGH、2K、3:4。OpenAI 使用 1536×2048、high、PNG。参考图从已保存的私有素材读取。sharp 解码检查返回的图像并转存 PNG。上游异常时 stderr 只记录提供商、HTTP 状态及白名单内的错误码或本地分类，网络错误的状态为 null。
+- 在底部独立选择文本与图片模型。选择保存在当前浏览器，发送后锁定本轮模型。修改选择不发送消息。模型列表故障时可保留输入并重试。
+- 海报使用 1536×2048、high、PNG。参考图从已保存的私有素材读取。上游错误日志仅记录提供商、HTTP 状态和白名单内错误码或本地分类。
 - 图 2 由 Chromium 渲染为 1080×1440。短标题一行，最多 20 字，正文两到三句，合计最多 90 字。文末可另附最多 5 个以空格分隔的 #话题，每个最多 20 字，标签不计入正文的字数和句数，试聊深链另附。会话结束前写回 PostgreSQL，遇到并发冲突时等待上一轮结束再重试。
 - 生产镜像包含中文字体和 Pi 创作指南。同机开发可从应用目录直接使用 DATABASE_URL、R2 与 CHROMIUM_PATH。演示启动器自动清空线上配置。
 
@@ -48,14 +48,14 @@
 
 ## Magpie 模型网关
 
-广州 Docker 工作台可复用 Folio 的私网隧道。在容器中同时设置以下四项，保留 Pi 注册的 `OPS_OPENAI_MODEL` 作为 Responses 协议模板。工作台无需填写供应商的 `OPENAI_API_KEY`。
+正式聊天框通过 Magpie 请求模型。广州 Docker 工作台可复用 Folio 的私网隧道。在容器中同时设置以下四项，保留 Pi 注册的 `OPS_OPENAI_MODEL` 作为 Responses 协议模板。工作台无需填写供应商的 `OPENAI_API_KEY`。
 
 - `MAGPIE_BASE_URL` 为带 `/v1` 的网关地址。远程连接使用 HTTPS，本地隧道可使用回环地址或 `host.docker.internal`。
 - `MAGPIE_API_KEY` 仅从服务器受限配置文件注入。
-- `MAGPIE_CONTENT_MODEL` 为完整文字路由，例如 `codex/gpt-6-luna`。Pi 对话与后续工具调用使用同一路由。
-- `MAGPIE_IMAGE_MODEL` 为完整图片路由，例如 `codex/gpt-image-2`。生成和编辑分别请求 `/images/generations` 和 `/images/edits`。
+- `MAGPIE_CONTENT_MODEL` 为默认文字路由，例如 `codex/gpt-6-luna`。Pi 对话与后续工具调用使用同一路由。
+- `MAGPIE_IMAGE_MODEL` 为默认图片路由，例如 `codex/gpt-image-2`。生成和编辑分别请求 `/images/generations` 和 `/images/edits`。
 
-启用网关后，配置不全或请求失败都会终止本轮。部署前检查容器能通过隧道读取模型列表。模型列表可能只列出文字模型。自动化测试使用模拟网关，不发送真实编辑内容。
+启用网关后，配置不全或请求失败都会终止本轮。部署前检查容器能通过隧道读取模型列表。`/v1/models` 可能只列出文字模型。支持图片输入不代表可以出图。R2 直传适配器只接受 `codex/gpt-image-2`，启用时图片下拉只列这一项。自动化测试使用模拟网关，不发送真实编辑内容。
 
 ### 原作还原与独立排版
 

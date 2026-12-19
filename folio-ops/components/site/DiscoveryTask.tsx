@@ -2,14 +2,15 @@ import { guidance, lanes, routeReview } from "@/src/contracts/triage";
 import { ArrowLeft, ArrowUpRight, Calendar, CheckCircle, MediaImage, MessageText, Sparks, WarningCircle } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
 import type { Board, EditorialState, Task } from "@/src/contracts/discovery";
-import type { Episode, Provider } from "@/src/contracts/ops-types";
+import { ModelPicker, type Models } from "../primitives/ModelPicker";
+import type { Episode } from "@/src/contracts/ops-types";
 import type { DraftBody, DraftSuggestion } from "@/src/server/editor/schema";
 import { shanghaiTime, sourceLink, taskRank, taskStatus, taskTitle } from "./DiscoveryCards";
 import { applySuggestion, blankDraft, draftDifferences, EpisodeDraftEditor, ProseField } from "./EpisodeDraftEditor";
 import { DiscoveryRequestError, editDiscovery, type EditCommand, type EditorResult, type Preview } from "./useDiscovery";
 
 type Props = {
-  task: Task; mode: Board["mode"]; actor?: string; provider: Provider; onProvider(provider: Provider): void;
+  task: Task; mode: Board["mode"]; actor?: string; models: Models;
   onTask(task: Task): void; onBack(): void; onPromotion(episode: Episode): void; onRefresh(): Promise<Task | undefined>;
 };
 
@@ -106,7 +107,7 @@ function DraftConflict({ local, latest, revision, onAdopt, onRetain }: {
   );
 }
 
-export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask, onBack, onPromotion, onRefresh }: Props) {
+export function DiscoveryTask({ task, mode, actor, models, onTask, onBack, onPromotion, onRefresh }: Props) {
   const [airtime, setAirtime] = useState(localAirtime(task.airedAt));
   const [evidence, setEvidence] = useState("");
   const [work, setWork] = useState(task.work ?? "");
@@ -358,13 +359,9 @@ export function DiscoveryTask({ task, mode, actor, provider, onProvider, onTask,
                 <ProseField label="当集材料" id="discovery-assist-notes" value={notes} max={10000} lines={4} onChange={setNotes}
                   placeholder="贴入你已核实的剧情和引文，可附来源说明" />
                 <div className="ops-discovery-actions">
-                  <label className="ops-discovery-field"><span>拟稿模型</span>
-                    <select value={provider} onChange={event => onProvider(event.target.value as Provider)}>
-                      <option value="openai">OpenAI</option><option value="gemini">Gemini</option>
-                    </select>
-                  </label>
-                  <BoardAction id="ask-pi" disabled={Boolean(busy) || !notes.trim()}
-                    onClick={async () => setSuggestion((await perform({ action: "assist", provider, notes, body }))?.suggestion)}>
+                  <ModelPicker models={models} busy={Boolean(busy)} textOnly />
+                  <BoardAction id="ask-pi" disabled={!models.selection || Boolean(busy) || !notes.trim()}
+                    onClick={async () => setSuggestion((await perform({ action: "assist", provider: "openai", models: models.selection, notes, body }))?.suggestion)}>
                     请 Pi 拟稿
                   </BoardAction>
                 </div>

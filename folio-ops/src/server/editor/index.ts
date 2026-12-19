@@ -115,7 +115,7 @@ export async function handleEditorAction(input: EditorAction, actor: string, sig
       }, undefined, signal) };
     case "assist":
       verifyBody(task, input.body);
-      return { suggestion: await draftWithPi(task, input.provider, input.notes, input.body, signal) };
+      return { suggestion: await draftWithPi(task, input.provider, input.notes, input.body, signal, input.models) };
     case "promotion": {
       if (task.status !== "published" || !(await knowledge<EditorialState>("state", scope)).live) {
         throw new EditorError(409, "请先确认此剧集已在 Folio 发布");

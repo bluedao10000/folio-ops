@@ -1,11 +1,11 @@
 import { Newsroom } from "./Newsroom";
 import type { ReactNode } from "react";
 import { ArrowRight, Calendar, GraphUp, MediaImage, ViewGrid } from "iconoir-react";
-import type { Brief, Episode, Pack, Provider } from "@/src/contracts/ops-types";
-import { formatNumber, formatRate, imageModelLabel, sameDayInShanghai, summarize } from "./ops-data";
+import type { Brief, Episode, Pack } from "@/src/contracts/ops-types";
+import { formatNumber, formatRate, sameDayInShanghai, summarize } from "./ops-data";
 
-export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onInsights, discovery }: {
-  brief?: Brief; packs: Pack[]; provider: Provider; onEpisode(episode: Episode): void; onGallery(): void; onInsights(): void;
+export function MorningBrief({ brief, packs, modelLabel, onEpisode, onGallery, onInsights, discovery }: {
+  brief?: Brief; packs: Pack[]; modelLabel: string; onEpisode(episode: Episode): void; onGallery(): void; onInsights(): void;
   discovery?: ReactNode;
 }) {
   const today = new Date();
@@ -21,7 +21,7 @@ export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onI
   const { totals, reported } = summarize(published);
   const drafts = packs.filter(({ status }) => status === "DRAFT").length;
   const dateLabel = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "long" }).format(today);
-  const modelLabel = imageModelLabel(provider, brief?.imageModels);
+
 
   return (
     <div className="ops-morning">
@@ -29,7 +29,7 @@ export function MorningBrief({ brief, packs, provider, onEpisode, onGallery, onI
         <div className="ops-morning-meta">
           <p className="ops-date"><Calendar width={14} height={14} />{dateLabel} <span>·</span> 上海</p>
           <span className="ops-brief-model" title={modelLabel} aria-label={`创作模型 ${modelLabel}`}>
-            <i className={`ops-model-dot ${provider}`} aria-hidden="true" /><span>{modelLabel}</span>
+            <span>{modelLabel}</span>
           </span>
         </div>
         <h1>今日运营</h1>

@@ -117,9 +117,10 @@ export async function creativePicture(options: PictureOptions) {
   signal.throwIfAborted();
   if (isDemo()) return demoPicture(options);
 
-  const gateway = provider === "openai" ? magpie() : undefined;
+  const configured = provider === "openai" ? magpie() : undefined;
+  const gateway = configured && { ...configured, image: options.model ?? configured.image };
   const key = gateway?.key ?? apiKey(provider);
-  const label = provider === "gemini" ? "Gemini" : "OpenAI";
+  const label = gateway ? "Magpie" : provider === "gemini" ? "Gemini" : "OpenAI";
   if (!key) throw new OpsError(`请配置 ${label} 服务密钥`);
   let responseStatus: number | null = null;
   try {

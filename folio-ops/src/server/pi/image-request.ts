@@ -1,3 +1,5 @@
+export const directImageModel = "codex/gpt-image-2";
+
 export function imageRequest(
   model: string,
   prompt: string,

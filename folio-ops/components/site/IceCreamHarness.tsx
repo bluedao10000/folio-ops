@@ -2,9 +2,10 @@
 
 import { ArrowLeft, ArrowUpRight, ChatBubble, HalfMoon, MediaImage, RefreshDouble, Sparks, SunLight, ViewGrid, WarningCircle, Xmark } from "iconoir-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { useModels } from "../primitives/ModelPicker";
 import { ReferencePicker } from "../primitives/ReferencePicker";
 import { usesBase } from "@/src/contracts/ops-types";
-import type { Episode, Mode, Pack, Provider } from "@/src/contracts/ops-types";
+import type { Episode, Mode, Pack } from "@/src/contracts/ops-types";
 import { SidebarNav } from "@/components/primitives/SidebarNav";
 import { PromptBar } from "@/components/primitives/PromptBar";
 import { ChatThread } from "@/components/primitives/ChatThread";
@@ -15,7 +16,7 @@ import { DiscoveryTask } from "./DiscoveryTask";
 import { StudioPane } from "./StudioPane";
 import { GalleryPane } from "./GalleryPane";
 import { PackActions, PackBadge } from "./PackActions";
-import { channelLabels, imageModelLabel, modeLabels, promptMode } from "./ops-data";
+import { channelLabels, modeLabels, promptMode } from "./ops-data";
 import { useBrief, useWorkspace, type SendOptions } from "./useOps";
 import { useDiscovery } from "./useDiscovery";
 
@@ -24,20 +25,10 @@ function PanelHeader({ children, actions }: { children: ReactNode; actions?: Rea
 }
 
 function usePreferences() {
-  const [provider, setProvider] = useState<Provider>("openai");
   const [dark, setDark] = useState(false);
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark"));
-    try {
-      const saved = window.localStorage.getItem("folio-ops:provider");
-      if (saved === "gemini" || saved === "openai") setProvider(saved);
-    } catch {}
   }, []);
-
-  function pick(next: Provider) {
-    setProvider(next);
-    try { window.localStorage.setItem("folio-ops:provider", next); } catch {}
-  }
 
   function toggle() {
     const root = document.documentElement;
@@ -47,7 +38,7 @@ function usePreferences() {
     try { window.localStorage.setItem("folio-ops:theme", next ? "dark" : "light"); } catch {}
   }
 
-  return { provider, dark, pick, toggle };
+  return { dark, toggle };
 }
 
 function mentionedEpisode(text: string, episodes: Episode[]) {
@@ -58,7 +49,8 @@ function mentionedEpisode(text: string, episodes: Episode[]) {
 export function IceCreamHarness() {
   const preferences = usePreferences();
   const { brief, packs, issue, refresh, upsert } = useBrief();
-  const workspace = useWorkspace(preferences.provider, upsert, refresh);
+  const models = useModels();
+  const workspace = useWorkspace(models.selection, upsert, refresh);
   const discovery = useDiscovery();
   const [uploading, setUploading] = useState(false);
   const { mode, thread, running } = workspace;
@@ -78,8 +70,7 @@ export function IceCreamHarness() {
   const records = thread.records?.packs.map((record) => packById.get(record.id) ?? record) ?? packs;
   const insightPacks = thread.insights?.packs.map((record) => packById.get(record.id) ?? record) ?? packs.filter(({ status }) => status === "PUBLISHED");
   const latestTurn = thread.turns.at(-1);
-  const currentProvider = running ? latestTurn?.provider ?? preferences.provider : preferences.provider;
-  const currentModel = imageModelLabel(currentProvider, brief?.imageModels);
+  const currentModel = models.label;
   const demo = brief?.demo || thread.session?.demo;
   const discoveryOpen = mode === "morning" && Boolean(discovery.id);
   const { navigate: navigateWorkspace } = workspace;
@@ -170,7 +161,7 @@ export function IceCreamHarness() {
   }
 
   function runPrompt(value: string, options: SendOptions = {}) {
-    if (!value.trim() || running || working) return;
+    if (!models.selection || !value.trim() || running || working) return;
     const message = value.trim();
     const destination = promptMode(message, mode);
     const bareGallery = /^\/(assets|gallery)$/.test(message);
@@ -201,10 +192,9 @@ export function IceCreamHarness() {
     runPrompt("/edit 润色所选文案，突出当集的人物冲突与试聊邀请。", { pack, selection, channel: pack.link.channel });
   }
 
-  function regenerate(provider: Provider) {
+  function regenerate() {
     if (!pack || running || working) return;
-    preferences.pick(provider);
-    runPrompt("/pack 同题重出一版", { pack, channel: pack.link.channel, provider, regenerate: true });
+    runPrompt("/pack 同题重出一版", { pack, channel: pack.link.channel, regenerate: true });
   }
 
   function useRecommendation(suggestion: string, source?: Pack) {
@@ -238,8 +228,8 @@ export function IceCreamHarness() {
       subject={subject} ids={thread.referenceIds ?? []} layout={thread.layout ?? "notes"} disabled={running || working}
       required={thread.visualStyle !== "free"} onSelect={workspace.chooseReferences} onLayout={workspace.chooseLayout} onBusy={setUploading}/>}
       mode={mode} value={draft} episodes={episodes} episode={thread.episode} channel={thread.channel}
-      provider={preferences.provider} imageModels={brief?.imageModels} visualStyle={thread.visualStyle} busy={running} disabled={working} focusKey={focusKey}
-      onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }} onChannel={workspace.chooseChannel} onProvider={preferences.pick} onVisualStyle={workspace.chooseVisualStyle}
+      models={models} visualStyle={thread.visualStyle} busy={running} disabled={working} focusKey={focusKey}
+      onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }} onChannel={workspace.chooseChannel} onVisualStyle={workspace.chooseVisualStyle}
       onSend={runPrompt} onStop={workspace.stop} onDetach={workspace.clearEpisode} />
   );
   const warning = issue || brief?.warning;
@@ -265,7 +255,7 @@ export function IceCreamHarness() {
     onOpen={openDiscovery} onRefresh={() => void discovery.refresh()} />;
   const taskSheet = discovery.task && discovery.board
     ? <DiscoveryTask key={discovery.task.id} task={discovery.task} mode={discovery.board.mode} actor={discovery.board.actor}
-        provider={preferences.provider} onProvider={preferences.pick} onTask={discovery.setTask} onBack={() => discovery.open()}
+        models={models} onTask={discovery.setTask} onBack={() => discovery.open()}
         onPromotion={promoteEpisode} onRefresh={async () => {
           const result = await discovery.refresh(discovery.id);
           return result?.selected ?? result?.tasks.find(item => item.id === discovery.id);
@@ -324,7 +314,7 @@ export function IceCreamHarness() {
               {warningBanner}
               {mode === "morning" && (
                 <div className="ops-content-scroll" key={discoveryOpen ? discovery.id : "brief"}>{discoveryOpen ? taskSheet
-                  : <MorningBrief brief={brief} packs={packs} provider={currentProvider} onEpisode={pickEpisode}
+                  : <MorningBrief brief={brief} packs={packs} modelLabel={currentModel} onEpisode={pickEpisode}
                     discovery={board} onGallery={() => navigate("gallery")} onInsights={() => navigate("insights")} />}</div>
               )}
               {mode === "studio" && <ChatThread key={workspace.key} turns={thread.turns} mode="studio" blank={studioBlank} onOpen={openPackById} {...chatActions} />}

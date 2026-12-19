@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   providers, visualStyles,
   type Artifact, type Brief, type Channel, type Funnel, type Mode,
-  type OpsEvent, type Pack, type PackChange, type PackStatus, type Provider,
+  type OpsEvent, type Pack, type PackChange, type PackStatus,
 } from "@/src/contracts/ops-types";
 
 const packStatuses = ["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"] as const;
@@ -63,22 +63,9 @@ export const packUpdatesSchema = z.object({ packs: z.array(pack) });
 export const modeLabels: Record<Mode, string> = {
   morning: "清晨简报", studio: "视觉创作室", gallery: "视觉画廊", insights: "试聊复盘",
 };
-export const providerLabels: Record<Provider, string> = { gemini: "Gemini", openai: "OpenAI" };
-const defaultImageModels = {
-  gemini: { id: "gemini-nano-banana-3", name: "Nano Banana 3" },
-  openai: { id: "gpt-image-2", name: "GPT-Image 2" },
-};
-
 export function galleryModelLabel(pack: Pack) {
-  const imageId = pack.selectedModel.split(" + ")[1];
-  if (!imageId) return providerLabels[pack.selectedProvider];
-  return Object.values(defaultImageModels).find(model => model.id === imageId)?.name ?? imageId;
-}
-
-export function imageModelLabel(provider: Provider, imageModels?: Brief["imageModels"]) {
-  const fallback = defaultImageModels[provider];
-  const model = imageModels?.[provider] ?? fallback.id;
-  return `${providerLabels[provider]} · ${model === fallback.id ? fallback.name : model}`;
+  const id = pack.selectedModel.split(" + ").at(-1) ?? "";
+  return id.split("/").at(-1)?.replace(/^gpt-image-/, "GPT-Image ") || "历史模型";
 }
 
 export const channelLabels: Record<Channel, string> = {

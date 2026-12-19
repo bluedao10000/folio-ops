@@ -115,7 +115,6 @@ export interface SendOptions {
   pack?: Pack;
   channel?: Channel;
   selection?: string;
-  provider?: Provider;
   regenerate?: boolean;
   visualStyle?: VisualStyle;
 }
@@ -166,7 +165,7 @@ async function readChat(response: Response, emit: (event: OpsEvent) => void) {
   }
 }
 
-export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void, refresh: () => Promise<void>) {
+export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack[]) => void, refresh: () => Promise<void>) {
   const [threads, setThreads] = useState<Record<string, Thread>>(() => ({ initial: freshThread() }));
   const [key, setKey] = useState("initial");
   const [mode, setMode] = useState<Mode>("morning");
@@ -239,16 +238,16 @@ export function useWorkspace(provider: Provider, upsert: (packs: Pack[]) => void
 
   async function send(input: string, options: SendOptions = {}) {
     const message = input.trim();
-    if (!message || run.current || action.current) return false;
+    if (!models || !message || run.current || action.current) return false;
     const targetMode = promptMode(message, mode);
     const request = { key: keyRef.current, id: ++sequence.current, controller: new AbortController() };
     const channel = options.channel ?? thread.channel;
     const explicitEpisode = options.regenerate || options.pack ? undefined : options.episode ?? thread.episode;
     const packId = options.pack?.id ?? (targetMode === "studio" && !explicitEpisode ? thread.packId : undefined);
-    const turnProvider = options.provider ?? provider;
+    const turnProvider = "openai";
     const body: ChatRequest = {
       layout: thread.layout, referenceIds: targetMode === "studio" ? thread.referenceIds : undefined,
-      message, mode: targetMode, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId ?? thread.sessionId : thread.sessionId,
+      message, mode: targetMode, models, provider: turnProvider, sessionId: options.regenerate ? options.pack?.piSessionId ?? thread.sessionId : thread.sessionId,
       episode: targetMode === "studio" ? explicitEpisode : undefined,
       packId, channel, selection: options.selection, regenerate: options.regenerate,
       visualStyle: targetMode === "studio" ? options.visualStyle ?? thread.visualStyle : undefined,

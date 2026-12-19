@@ -1,3 +1,5 @@
+import type { ModelSelection } from "../../contracts/model-selection";
+import { checkModels } from "../pi/models";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Task } from "../../contracts/discovery";
@@ -12,10 +14,28 @@ const systemPrompt = `你是 Folio 分集编辑的写作助手，以简体中文
 label（场景名）、prompt（可问角色的问题）、opening（角色开场白）、disposition（语气）、situation（角色眼下处境）、
 goal（角色目的）、hesitation（角色顾虑）。只生成有材料支持的字段。不要输出解释、代码围栏或额外字段。`;
 
-export async function draftWithPi(task: Task, selected: Provider, notes: string, body: DraftBody, incoming: AbortSignal) {
+export async function draftWithPi(task: Task, selected: Provider, notes: string, body: DraftBody, incoming: AbortSignal, models?: ModelSelection) {
   try {
+    const first = body.scenes?.[0];
+    const context = {
+      title: task.title, episode: task.episode, summary: task.summary, notes,
+      reading: body.reading, commentary: body.editorial.commentary?.[0]?.text,
+      scene: first && { characterName: first.characterName, label: first.label, situation: first.situation, goal: first.goal },
+    };
+    const parsed = suggestionSchema.parse(await piJson(selected, systemPrompt, context, incoming, models));
+    if (!Object.values(parsed).some(value => value?.length)) throw new EditorError(422, "资料不足以拟稿，请补充当集材料");
+    return parsed;
+  } catch (error) {
+    if (error instanceof EditorError) throw error;
+    throw new EditorError(502, "Pi 暂时无法生成拟稿建议，仍可手动编辑");
+  }
+}
+
+export async function piJson(selected: Provider, systemPrompt: string, context: unknown, incoming: AbortSignal, models?: ModelSelection): Promise<unknown> {
     if (isDemo()) throw new EditorError(503, "当前没有可用的拟稿模型，仍可手动编辑");
-    const gateway = selected === "openai" ? magpie() : undefined;
+    const gateway = magpie();
+    if ((gateway || models) && selected !== "openai") throw new EditorError(400, "请使用 Magpie 模型");
+    if (models) await checkModels(models);
     const name = piProviders[selected];
     const key = gateway?.key ?? apiKey(selected);
     if (!key) throw new EditorError(503, "当前没有可用的拟稿模型，仍可手动编辑");
@@ -27,22 +47,10 @@ export async function draftWithPi(task: Task, selected: Provider, notes: string,
     if (!model || model.provider !== name) throw new EditorError(503, "所选拟稿模型暂不可用");
     await runtime.setRuntimeApiKey(name, key, { signal });
 
-    const first = body.scenes?.[0];
-    const context = {
-      title: task.title, episode: task.episode, summary: task.summary, notes,
-      reading: body.reading, commentary: body.editorial.commentary?.[0]?.text,
-      scene: first && { characterName: first.characterName, label: first.label, situation: first.situation, goal: first.goal },
-    };
-    const result = await runtime.completeSimple(gateway ? { ...model, baseUrl: gateway.base, id: gateway.text } : model, {
+    const result = await runtime.completeSimple(gateway ? { ...model, baseUrl: gateway.base, id: models?.text ?? gateway.text } : model, {
       systemPrompt, messages: [{ role: "user", content: JSON.stringify(context), timestamp: Date.now() }],
     }, { ...(gateway && { fetch: gateway.transport }), maxRetries: 0, maxTokens: 2200, signal });
     if (result.stopReason !== "stop") throw new EditorError(502, "Pi 未生成完整建议，请重试或继续手动编辑");
     const output = result.content.map(part => part.type === "text" ? part.text : "").join("").trim();
-    const parsed = suggestionSchema.parse(JSON.parse(output.replace(/^\x60\x60\x60(?:json)?\s*([\s\S]+?)\s*\x60\x60\x60$/i, "$1")));
-    if (!Object.values(parsed).some(value => value?.length)) throw new EditorError(422, "资料不足以拟稿，请补充当集材料");
-    return parsed;
-  } catch (error) {
-    if (error instanceof EditorError) throw error;
-    throw new EditorError(502, "Pi 暂时无法生成拟稿建议，仍可手动编辑");
-  }
+    return JSON.parse(output.replace(/^\x60\x60\x60(?:json)?\s*([\s\S]+?)\s*\x60\x60\x60$/i, "$1"));
 }

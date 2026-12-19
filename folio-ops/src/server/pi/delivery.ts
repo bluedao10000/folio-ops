@@ -6,10 +6,9 @@ import { z } from "zod";
 import { checkStoredImage, objects, signImageUpload } from "../db/objects";
 import { timeouts } from "../timeouts";
 import { boundedJson, isDemo, magpie, OpsError, upstreamSignal } from "./config";
-import { imageRequest } from "./image-request";
+import { directImageModel as model, imageRequest } from "./image-request";
 import { record } from "./validation";
 
-const model = "codex/gpt-image-2";
 const taskSchema = z.object({
   id: z.uuidv4(), key: z.uuidv4(), prompt: z.string().min(1), references: z.array(z.uuid()).max(4),
 });

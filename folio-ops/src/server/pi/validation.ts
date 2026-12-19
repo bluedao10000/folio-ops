@@ -1,3 +1,4 @@
+import { modelSelection } from "../../contracts/model-selection";
 import { z } from "zod";
 import { copyProse } from "../copy";
 import { providers, visualStyles } from "../../contracts/ops-types";
@@ -50,6 +51,7 @@ export const chatRequest = z.strictObject({
   referenceIds: z.array(uuid).max(4).refine(list => new Set(list).size === list.length).optional(),
   sessionId: uuid.optional(),
   provider: z.enum(providers),
+  models: modelSelection.optional(),
   message: text(12000),
   mode: z.enum(["morning", "studio", "gallery", "insights"]),
   episode: episode.optional(),

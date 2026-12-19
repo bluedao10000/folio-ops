@@ -2,8 +2,8 @@
 
 import { Expand, Link as LinkIcon, MediaImage, OpenNewWindow, RefreshDouble, Sparks, SunLight, Text, TextSize, Xmark, ZoomIn, ZoomOut } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
-import { usesBase, styleLabels, type Asset, type Pack, type PackChange, type Provider } from "@/src/contracts/ops-types";
-import { channelLabels, imageAssets, mediaPath, packName, providerLabels, safeLink } from "./ops-data";
+import { usesBase, styleLabels, type Asset, type Pack, type PackChange } from "@/src/contracts/ops-types";
+import { channelLabels, imageAssets, mediaPath, packName, safeLink } from "./ops-data";
 import { PackActions, PackBadge } from "./PackActions";
 
 interface Picture { src: string; label: string }
@@ -91,7 +91,7 @@ function Slide({ asset, position, onOpen }: { asset?: Asset; position: 1 | 2; on
 
 export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish, onRegenerate, onSave }: {
   pack?: Pack; running: boolean; working?: boolean; snapshot?: boolean;
-  onEdit?(instruction: string): void; onPolish?(selection: string): void; onRegenerate?(provider: Provider): void;
+  onEdit?(instruction: string): void; onPolish?(selection: string): void; onRegenerate?(): void;
   onSave?(changes: PackChange[]): Promise<boolean>;
 }) {
   const copy = pack?.assets.find(({ slot }) => slot === "social_copy");
@@ -135,7 +135,6 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
 
   const [meme, dialogue] = imageAssets(pack);
   const selection = selected?.packId === pack.id ? selected.text : undefined;
-  const alternate = pack.selectedProvider === "gemini" ? "openai" : "gemini";
   const busy = running || Boolean(working);
 
   return (
@@ -162,11 +161,9 @@ export function StudioPane({ pack, running, working, snapshot, onEdit, onPolish,
                 <button key={id} type="button" className="ops-button ops-secondary" data-testid={`edit-${id}`} disabled={busy || !meme}
                   onClick={() => onEdit?.(instruction)}><Icon width={14} height={14} />{label}</button>
               ))}
-              <button type="button" className="ops-button ops-secondary" disabled={busy}
-                onClick={() => onRegenerate?.(pack.selectedProvider)}>同模型重出</button>
-              <button type="button" className="ops-button ops-alt-button" data-testid="regenerate-alternate"
-                disabled={busy} onClick={() => onRegenerate?.(alternate)}>
-                <RefreshDouble width={14} height={14} />{providerLabels[alternate]} 同题重出
+              <button type="button" className="ops-button ops-alt-button" data-testid="regenerate-current"
+                disabled={busy} onClick={() => onRegenerate?.()}>
+                <RefreshDouble width={14} height={14} />用当前模型重出
               </button>
             </div>
           </section>

@@ -1,9 +1,10 @@
 # Folio Ops v2
 
-以 3:4 海报为主，配一张角色试聊截图、短标题和两到三句引子。编辑选择的模型生态贯穿本轮制作。创作室开放五个业务工具，显式命令保留原有用途。`/assets` 和 `/gallery` 都打开图库。四种构图、短文案和投递包结构见 `src/contracts/ops-types.ts`。
+以 3:4 海报为主，配一张角色试聊截图、短标题和两到三句引子。本轮文本与图片模型分别固定，工具续调用沿用相同选择。创作室开放五个业务工具，显式命令保留原有用途。`/assets` 和 `/gallery` 都打开图库。四种构图、短文案和投递包结构见 `src/contracts/ops-types.ts`。
 
 ## 请求边界
 
+- `GET /api/models` 通过编辑身份校验后返回文本和图片选项及默认值。服务端缓存 60 秒，`?refresh=1` 主动刷新。聊天框随请求提交 `models.text` 与 `models.image`，服务端在创建会话前按类型校验两条路由。
 - `GET /api/brief` 返回 Brief，`POST /api/chat` 接受 ChatRequest，按 session、tool / text_delta / artifact、error（如有）、done 顺序发送 SSE。自由输入交给 Pi 选择工具。新草稿可立即导出。改图或同题重出派生新包，保留原稿和原有追踪统计。
 - `POST /api/packs` 接受 `{changes: PackChange[]}`，返回 `{packs: Pack[]}`。用户直接点击定稿或登记链接，Pi 的建议只生成 pack_action，点击后才提交。事务按 ID 排序锁行并检查版本。草稿可直接变为 APPROVED、PUBLISHED 或 ARCHIVED。登记发布需要外站链接，不代发。
 - `GET /api/media/{uuid}` 返回 PNG。容器通过 aws4fetch 访问 R2 私有桶，边缘经同一身份校验后按 `media/{uuid}.png` 从绑定读取。仅隔离演示可使用本地对象文件。

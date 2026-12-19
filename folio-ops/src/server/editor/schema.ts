@@ -1,3 +1,4 @@
+import { modelSelection } from "../../contracts/model-selection";
 import { z } from "zod";
 import { providers } from "../../contracts/ops-types";
 import { sceneSlug, slug } from "../pi/validation";
@@ -60,7 +61,7 @@ export const actionRequest = z.discriminatedUnion("action", [
     sceneId: sceneSlug.optional(), question: text(1500).trim().optional(),
   }),
   z.strictObject({
-    ...scope, action: z.literal("assist"), provider: z.enum(providers), notes: text(10000).trim().min(1),
+    ...scope, action: z.literal("assist"), models: modelSelection.optional(), provider: z.enum(providers), notes: text(10000).trim().min(1),
     body: draftBody,
   }),
   z.strictObject({

@@ -19,6 +19,14 @@ test("Magpie routes Pi, generation and edits through a single credential", async
   const png = await sharp({ create: { width: 512, height: 512, channels: 3, background: "white" } }).png().toBuffer();
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
+    if (req.url === base + "/models") {
+      assert.equal(req.headers.get("authorization"), "Bearer fixture");
+      return Response.json({ data: [
+        { id: "codex/test-text", modalities: { input: ["text"] } },
+        { id: "codex/alternative", modalities: { input: ["text", "image"] }, tool_call: true },
+        { id: "codex/no-tools", modalities: { input: ["text"] }, tool_call: false },
+      ] });
+    }
     calls.push(req);
     if (req.url.endsWith("/responses")) {
       const events = [
@@ -57,7 +65,19 @@ test("Magpie routes Pi, generation and edits through a single credential", async
   const form = await calls[2].formData();
   assert.equal(form.get("model"), json.model);
   assert.ok(form.has("image"));
+  const { listModels } = await import("../src/server/pi/models");
+  const catalog = await listModels();
+  assert.deepEqual(catalog.text.map(m => m.id), ["codex/test-text", "codex/alternative"]);
+  assert.deepEqual(catalog.image.map(m => m.id), [json.model]);
+  const selected = { text: "codex/alternative", image: json.model };
+  for (const models of [{ ...selected, image: selected.text }, { ...selected, text: "codex/no-tools" }, selected]) {
+    const seen: OpsEvent[] = [];
+    await runChat({ provider: "openai", mode: "studio", message: "你好", models }, e => seen.push(e), signal);
+    assert.equal(seen.some(e => e.type === "error"), models !== selected);
+    assert.equal(seen.some(e => e.type === "session"), models === selected);
+  }
+  assert.equal((await calls[3].json()).model, selected.text);
   process.env.MAGPIE_API_KEY = "";
   assert.throws(() => magpie(), /Magpie/);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
 });

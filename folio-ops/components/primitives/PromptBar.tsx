@@ -2,19 +2,20 @@
 
 import { ArrowUp, AtSign, Eye, MediaImage, NavArrowDown, SplitArea, Square, ViewColumns2, Xmark } from "iconoir-react";
 import { type ReactNode, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { styleLabels, visualStyles, type Brief, type Channel, type Episode, type Mode, type Provider, type VisualStyle } from "@/src/contracts/ops-types";
-import { channelLabels, commands, imageModelLabel } from "../site/ops-data";
+import { ModelPicker, type Models } from "./ModelPicker";
+import { styleLabels, visualStyles, type Channel, type Episode, type Mode, type VisualStyle } from "@/src/contracts/ops-types";
+import { channelLabels, commands } from "../site/ops-data";
 
 const styleIcons = { original: MediaImage, scene: Eye, free: ViewColumns2, diagonal_split: SplitArea, micro_expression: Eye, contrast_comic: ViewColumns2, clue_board: MediaImage };
 
 export function PromptBar({
-  controls, mode, value, episodes, episode, channel, provider, imageModels, visualStyle, busy, disabled, focusKey, onChange, onEpisode,
-  onChannel, onProvider, onVisualStyle, onSend, onStop, onDetach,
+  controls, mode, value, episodes, episode, channel, models, visualStyle, busy, disabled, focusKey, onChange, onEpisode,
+  onChannel, onVisualStyle, onSend, onStop, onDetach,
 }: {
-  controls?: ReactNode; mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; provider: Provider;
-  imageModels?: Brief["imageModels"]; visualStyle: VisualStyle; busy: boolean; disabled: boolean; focusKey: number;
+  controls?: ReactNode; mode: Mode; value: string; episodes: Episode[]; episode?: Episode; channel: Channel; models: Models;
+  visualStyle: VisualStyle; busy: boolean; disabled: boolean; focusKey: number;
   onChange(value: string): void; onEpisode(episode: Episode): void; onChannel(channel: Channel): void;
-  onProvider(provider: Provider): void; onVisualStyle(style: VisualStyle): void; onSend(value: string): void; onStop(): void; onDetach(): void;
+  onVisualStyle(style: VisualStyle): void; onSend(value: string): void; onStop(): void; onDetach(): void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const lastFocus = useRef(0);
@@ -90,7 +91,7 @@ export function PromptBar({
     if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     if (menuOpen && options && !event.metaKey && !event.ctrlKey) pick(active);
-    else if (!busy && !disabled && value.trim()) onSend(value);
+    else if (!busy && !disabled && models.selection && value.trim()) onSend(value);
   }
 
   function insertToken(token: "@" | "/") {
@@ -148,14 +149,7 @@ export function PromptBar({
           onSelect={(event) => setCursor(event.currentTarget.selectionStart)} onKeyDown={keyDown} />
         <div className="ops-prompt-toolbar">
           <div className="ops-prompt-tools">
-            <div className="ops-models" role="group" aria-label="下轮创作模型">
-              {(["gemini", "openai"] as const).map((id) => {
-                const label = imageModelLabel(id, imageModels);
-                return <button key={id} type="button" aria-pressed={provider === id} data-testid={`provider-${id}`} onClick={() => onProvider(id)} title={label}>
-                  <span className={`ops-model-dot ${id}`} aria-hidden="true" /><span className="ops-model-label">{label}</span>
-                </button>;
-              })}
-            </div>
+            <ModelPicker models={models} busy={busy || disabled} />
             <div className="ops-prompt-controls">
               {production && (
                 <label className="ops-channel">
@@ -172,7 +166,7 @@ export function PromptBar({
           {busy ? (
             <button type="button" className="ops-send" aria-label="停止生成" title="停止生成" onClick={onStop}><Square width={16} height={16} /></button>
           ) : (
-            <button type="button" className="ops-send" aria-label="发送指令" data-testid="prompt-send" title="发送指令 (Enter)" disabled={disabled || !value.trim()}
+            <button type="button" className="ops-send" aria-label="发送指令" data-testid="prompt-send" title="发送指令 (Enter)" disabled={disabled || !models.selection || !value.trim()}
               onClick={() => onSend(value)}><ArrowUp width={17} height={17} /></button>
           )}
         </div>

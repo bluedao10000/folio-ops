@@ -276,15 +276,26 @@ body {
 .ops-prompt-toolbar, .ops-prompt-tools, .ops-prompt-controls { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .ops-prompt-toolbar { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 6px; }
 .ops-prompt-tools { flex-wrap: wrap; }
-.ops-models { display: inline-flex; min-width: 0; max-width: 100%; gap: 1px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 2px; background: var(--inset); }
-.ops-models button { display: flex; min-width: 0; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 5px; color: var(--ink-2); font-size: 11px; font-weight: 570; line-height: 1.5; }
-.ops-models button:hover { color: var(--ink); }
-.ops-models button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-btn); }
-.ops-composer-dock .ops-models button { gap: 4px; padding-inline: 4px; }
-.ops-model-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.35; text-align: center; }
-.ops-model-dot { display: inline-block; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; }
-.ops-model-dot.gemini { background: linear-gradient(120deg, var(--accent), var(--ops-purple)); }
-.ops-model-dot.openai { border: 1.1px solid var(--ink-2); }
+.ops-models { display: flex; align-items: center; flex-wrap: wrap; max-width: 100%; gap: 4px; min-width: 0; }
+.ops-model-field {
+  display: inline-flex; align-items: center; position: relative; min-width: 0; max-width: 100%;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 8px; color: var(--ink-2);
+}
+.ops-model-field:hover, .ops-model-refresh:hover { background: var(--accent-tint); color: var(--accent); }
+.ops-model-field:focus-within, .ops-model-refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ops-model-field span, .ops-model-field svg { position: absolute; pointer-events: none; }
+.ops-model-field span { left: 8px; font-size: 11px; }
+.ops-model-field svg { right: 6px; }
+.ops-model-field select {
+  appearance: none; background: transparent; cursor: pointer; border: none; outline: none; min-width: 0;
+  color: var(--ink); font-size: 12px; font-weight: 550; height: 30px; padding: 0 22px 0 36px;
+  max-width: min(200px, 100%); text-overflow: ellipsis;
+}
+.ops-model-field option { background: var(--surface); color: var(--ink); }
+.ops-model-refresh { display: grid; place-items: center; width: 28px; height: 30px; color: var(--ink-2); border-radius: 7px; }
+.ops-model-retry, .ops-model-status { font-size: 12px; color: var(--ink-2); }
+.ops-model-retry { color: var(--accent); padding: 6px; }
+.ops-model-field select:disabled, .ops-model-refresh:disabled { opacity: .65; cursor: default; }
 .ops-channel { display: inline-flex; align-items: center; position: relative; }
 .ops-channel select { appearance: none; border: 1px solid var(--line); padding: 3px 18px 3px 6px; border-radius: 6px; background: var(--inset); color: var(--ink-2); cursor: pointer; font-size: 11px; }
 .ops-channel svg { position: absolute; right: 4px; color: var(--ink-2); pointer-events: none; }
@@ -457,7 +468,18 @@ body {
   .ops-panel-header .ops-runtime span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
   .ops-completion small { white-space: normal; font-size: 10px; }
   .ops-prompt-toolbar, .ops-prompt-tools, .ops-prompt-controls { gap: 4px; }
-  .ops-models button { padding-inline: 4px; }
+  .ops-prompt-toolbar:has(.ops-models) { display: grid; grid-template-columns: 32px minmax(0,1fr) minmax(0,1fr) 32px; }
+  .ops-prompt-toolbar:has(.ops-models) .ops-prompt-tools, .ops-prompt-toolbar .ops-models { display: contents; }
+  .ops-prompt-toolbar .ops-model-field:first-child { grid-column: 1 / 3; }
+  .ops-prompt-toolbar .ops-model-field:nth-child(2) { grid-column: 3 / 5; }
+  .ops-prompt-toolbar .ops-model-refresh { grid-column: 1; grid-row: 2; }
+  .ops-prompt-toolbar:has(.ops-models) .ops-prompt-controls { grid-column: 2 / 4; grid-row: 2; flex-wrap: wrap; }
+  .ops-prompt-toolbar:has(.ops-models) .ops-send { grid-column: 4; grid-row: 2; justify-self: end; }
+  .ops-prompt-toolbar .ops-model-status { grid-column: 1 / -1; }
+  .ops-model-field select { height: 38px; font-size: 12px; width: 100%; padding-left: 30px; padding-right: 17px; }
+  .ops-model-field span { left: 5px; font-size: 10px; }
+  .ops-model-field svg { right: 3px; }
+  .ops-model-refresh { width: 32px; height: 38px; }
   .ops-slide figcaption span { display: none; }
   .ops-canvas { padding: 9px; gap: 9px; }
   .ops-slides { gap: 5px; }

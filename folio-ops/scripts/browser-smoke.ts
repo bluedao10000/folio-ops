@@ -95,8 +95,16 @@ async function exercise(page: Page) {
   const before = await readBrief();
   assert(before.demo && before.episodes.length > 0);
   assert.match(await page.locator(".ops-brief-funnel").innerText(), /118/);
-  assert.match(await get("provider-openai").innerText(), /OpenAI · GPT-Image 2/);
-  assert.match(await get("provider-gemini").innerText(), /Gemini · Nano Banana 3/);
+  await get("text-model").waitFor();
+  assert.equal(await get("text-model").inputValue(), "demo/standard");
+  assert.equal(await get("image-model").inputValue(), "demo/poster");
+  assert.doesNotMatch(await page.locator(".ops-models").first().innerText(), /Gemini|OpenAI/i);
+  await get("prompt-input").fill("我的草稿");
+  await get("text-model").selectOption("demo/fast");
+  assert.equal(await get("prompt-input").inputValue(), "我的草稿");
+  await get("prompt-input").fill("");
+  await page.reload();
+  assert.equal(await get("text-model").inputValue(), "demo/fast");
   await capture("morning");
   await get("theme-toggle").click();
   assert(await page.locator("html.dark").count());
@@ -105,11 +113,11 @@ async function exercise(page: Page) {
   await get("prompt-input").fill("@");
   await page.getByRole("option", { name: /猫猫/ }).first().click();
   await get("visual-style-micro_expression").click();
-  await get("provider-openai").click();
+  assert.equal(await get("text-model").inputValue(), "demo/fast");
   const created = await send("画一张夜宴海报，提升开聊转化率");
   assert(created.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
   const session = created.find(e => e.type === "session");
-  assert.equal(session?.provider, "openai");
+  assert.equal(session?.model, "demo/fast");
   await get("pack-canvas").waitFor();
   const [pack] = (await readBrief()).packs;
   assert.equal(pack.status, "DRAFT");
@@ -183,7 +191,7 @@ async function exercise(page: Page) {
   await send("/assets");
   await get("gallery-card").waitFor();
   await get("gallery-grid").getByText(/^60(?:\.0)?%$/).first().waitFor();
-  assert.match(await get("gallery-grid").innerText(), /GPT-Image 2/);
+  assert.match(await get("gallery-grid").innerText(), /poster/);
   await capture("gallery");
   await get("gallery-view-table").click();
   await get("gallery-table").waitFor();
@@ -195,7 +203,7 @@ async function exercise(page: Page) {
   await get("insights").waitFor();
   await capture("insights");
   await get("mode-studio").click();
-  await get("provider-gemini").click();
+  await get("text-model").selectOption("demo/standard");
   const body = page.locator(".ops-copy-text").first();
   await body.evaluate(node => {
     const range = new Range();
@@ -208,7 +216,7 @@ async function exercise(page: Page) {
 
   await get("prompt-send").waitFor();
   const latest = (await readBrief()).packs;
-  assert.equal(latest[0].selectedProvider, "gemini");
+  assert.equal(latest[0].selectedModel, "demo/standard");
   assert.notEqual(latest[0].id, pack.id);
   assert.notEqual(latest[0].assets.find(a => a.slot === "social_copy")?.copyBody,
     pack.assets.find(a => a.slot === "social_copy")?.copyBody);
@@ -226,20 +234,21 @@ async function exercise(page: Page) {
     assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
     const next = (await readBrief()).packs[0];
     assert.notEqual(next.id, source.id);
-    assert.equal(next.selectedProvider, "gemini");
+    assert.equal(next.selectedModel, "demo/standard + demo/poster");
     assert.equal(next.visualStyle, pack.visualStyle);
     assert.equal(next.assets.find(a => a.slot === "slide_2_chat")?.mediaUrl,
       source.assets.find(a => a.slot === "slide_2_chat")?.mediaUrl);
     assert(!(await cover(next)).equals(await cover(source)));
     source = next;
   }
-  for (const provider of ["openai", "gemini"] as const) {
-    const rerun = await chatAction(() => get("regenerate-alternate").click());
-    assert(rerun.some(e => e.type === "session" && e.provider === provider && e.sessionId === pack.piSessionId));
+  for (const model of ["demo/fast", "demo/standard"]) {
+    await get("text-model").selectOption(model);
+    const rerun = await chatAction(() => get("regenerate-current").click());
+    assert(rerun.some(e => e.type === "session" && e.model === model && e.sessionId === pack.piSessionId));
     assert(rerun.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
     const { packs } = await readBrief();
     const next = packs[0];
-    assert.equal(next.selectedProvider, provider);
+    assert.equal(next.selectedModel, model + " + demo/poster");
     assert.equal(next.status, "DRAFT");
     assert.equal(next.link.utmContent, next.id);
     assert.notEqual(next.id, source.id);
@@ -250,7 +259,7 @@ async function exercise(page: Page) {
     assert.equal(next.characterSlug, source.characterSlug);
     assert.equal(next.hookPrompt, source.hookPrompt);
     assert.deepEqual(packs.find(p => p.id === source.id), source);
-    assert.equal(await get("provider-" + provider).getAttribute("aria-pressed"), "true");
+    assert.equal(await get("text-model").inputValue(), model);
     source = next;
   }
   await get("publish-url").fill("https://example.org/posts/second");
@@ -270,6 +279,30 @@ async function exercise(page: Page) {
   await get("lightbox-close").click();
   await get("mode-insights").click();
   await capture("mobile-insights");
+  const snapshot = {
+    text: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+      "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"].map(id => ({
+        id: "codex/" + id, label: id.replace(/^gpt/, "GPT").replace(/-([a-z])/, (_, c) => "-" + c.toUpperCase()),
+      })),
+    image: [{ id: "codex/gpt-image-2", label: "GPT-Image 2" }],
+    defaults: { text: "codex/gpt-6-luna", image: "codex/gpt-image-2" },
+  };
+  await get("prompt-input").fill("保留这条复盘草稿");
+  let unavailable = true;
+  await page.route("**/api/models*", route => unavailable ? route.fulfill({ status: 503 }) : route.fulfill({ json: snapshot }));
+  await page.getByRole("button", { name: "刷新模型列表" }).click();
+  await page.getByText("无法读取模型 · 重试").waitFor();
+  assert(await get("prompt-send").isDisabled());
+  unavailable = false;
+  await page.getByText("无法读取模型 · 重试").click();
+  await get("text-model").selectOption("codex/gpt-6.3-astra");
+  assert.equal(await get("prompt-input").inputValue(), "保留这条复盘草稿");
+  await get("prompt-input").fill("");
+  assert.equal((await get("text-model").boundingBox())?.y, (await get("image-model").boundingBox())?.y);
+  await capture("mobile-magpie");
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await capture("desktop-magpie");
+  await page.setViewportSize({ width: 390, height: 844 });
   await get("mode-gallery").click();
   await get("gallery-grid").waitFor();
   await capture("mobile-gallery");
