@@ -6,8 +6,10 @@ type Subject = Pick<Episode, "workSlug" | "characterSlug" | "chapterSlug">;
 export async function library(subject: Subject, ids: string[] = []) {
   const result = await pool.query<VisualReference>(`
     SELECT id,label,kind,chapter_slug AS "chapterSlug" FROM growth.visual_references
-    WHERE work_slug=$1 AND character_slug=$2
-      AND (chapter_slug=$3 OR kind IN ('standard','costume'))
+    WHERE (
+      (work_slug=$1 AND character_slug=$2 AND (chapter_slug=$3 OR kind IN ('standard','costume')))
+      OR (cardinality($4::uuid[])>0 AND work_slug='uploaded')
+    )
       AND (cardinality($4::uuid[])=0 OR id=ANY($4::uuid[]))
     ORDER BY (chapter_slug=$3) DESC, CASE kind WHEN 'frame' THEN 1 WHEN 'costume' THEN 2 ELSE 3 END,
       created_at DESC LIMIT 48`, [subject.workSlug, subject.characterSlug, subject.chapterSlug, ids]);

@@ -34,7 +34,7 @@ export const copyBody = copyText(200).refine(value => {
   return sentences.length >= 2 && sentences.length <= 3;
 }).describe("正文 2 至 3 句，最多 90 字，不含深链。末尾可另附最多 5 个用空格分隔的 #话题，每个最多 20 字。");
 
-const packStatus = z.enum(["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"]);
+const packStatus = z.enum(["DRAFT", "RETURNED", "APPROVED", "PUBLISHED", "ARCHIVED"]);
 const visualStyle = z.enum(visualStyles);
 const packFilters = z.strictObject({
   packIds: z.array(uuid).min(1).max(500).optional(),

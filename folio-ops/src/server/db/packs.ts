@@ -233,6 +233,9 @@ export async function updatePacks(input: PackChange[]): Promise<Pack[]> {
         throw new OpsError(409, "图文包当前状态不支持此操作");
       }
     }
+    const approval = changes.filter(c=>c.status==="APPROVED" || c.status==="PUBLISHED").map(c=>c.packId);
+    if (approval.length && (await client.query("SELECT id FROM batch.jobs WHERE id=ANY($1::uuid[]) AND state <> 'passed' FOR UPDATE",[approval])).rowCount)
+      throw new OpsError(409,"批量草稿须通过质检后才能定稿或登记发布");
     await client.query(`
       UPDATE growth.packs AS p SET status = change.status, version = p.version + 1,
         updated_at = clock_timestamp(),

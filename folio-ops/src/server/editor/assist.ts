@@ -31,7 +31,7 @@ export async function draftWithPi(task: Task, selected: Provider, notes: string,
   }
 }
 
-export async function piJson(selected: Provider, systemPrompt: string, context: unknown, incoming: AbortSignal, models?: ModelSelection): Promise<unknown> {
+export async function piJson(selected: Provider, systemPrompt: string, context: unknown, incoming: AbortSignal, models?: ModelSelection, images: string[] = []): Promise<unknown> {
     if (isDemo()) throw new EditorError(503, "当前没有可用的拟稿模型，仍可手动编辑");
     const gateway = magpie();
     if ((gateway || models) && selected !== "openai") throw new EditorError(400, "请使用 Magpie 模型");
@@ -39,7 +39,7 @@ export async function piJson(selected: Provider, systemPrompt: string, context: 
     const name = piProviders[selected];
     const key = gateway?.key ?? apiKey(selected);
     if (!key) throw new EditorError(503, "当前没有可用的拟稿模型，仍可手动编辑");
-    const signal = AbortSignal.any([incoming, AbortSignal.timeout(45_000)]);
+    const signal = AbortSignal.any([incoming, AbortSignal.timeout(images.length ? 120_000 : 45_000)]);
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, signal,
     });
@@ -48,7 +48,10 @@ export async function piJson(selected: Provider, systemPrompt: string, context: 
     await runtime.setRuntimeApiKey(name, key, { signal });
 
     const result = await runtime.completeSimple(gateway ? { ...model, baseUrl: gateway.base, id: models?.text ?? gateway.text } : model, {
-      systemPrompt, messages: [{ role: "user", content: JSON.stringify(context), timestamp: Date.now() }],
+      systemPrompt, messages: [{ role: "user", content: [
+        { type: "text" as const, text: JSON.stringify(context) },
+        ...images.map(data=>({ type: "image" as const, data, mimeType:"image/jpeg" })),
+      ], timestamp: Date.now() }],
     }, { ...(gateway && { fetch: gateway.transport }), maxRetries: 0, maxTokens: 2200, signal });
     if (result.stopReason !== "stop") throw new EditorError(502, "Pi 未生成完整建议，请重试或继续手动编辑");
     const output = result.content.map(part => part.type === "text" ? part.text : "").join("").trim();

@@ -8,7 +8,7 @@ type Catalog = WeeklyCatalog & Pick<Brief, "newReleases">;
 let cached: { key: string; expires: number; pending: Promise<Catalog> } | undefined;
 
 async function readCatalog(): Promise<Catalog> {
-  const signal = AbortSignal.timeout(11_000);
+  const signal = AbortSignal.timeout(14_000);
   const [week, intake] = await Promise.allSettled([weeklyEpisodes(signal), todayReleases()]);
   const result: Catalog = week.status === "fulfilled" ? week.value : {
     episodes: [], works: [], warning: publicError(week.reason, "Folio 周更内容服务暂不可用"),
@@ -43,7 +43,7 @@ export async function episodesForBrief(): Promise<Catalog> {
     const entry = { key, expires: Date.now() + cacheMs, pending: readCatalog() };
     cached = entry;
     entry.pending.then(data => {
-      if (data.warning) entry.expires = Date.now() + 30_000;
+      if (data.warning || !data.episodes.length) entry.expires = Date.now() + 30_000;
     }, () => { entry.expires = 0; });
   }
   return cached.pending;

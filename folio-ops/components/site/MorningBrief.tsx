@@ -4,9 +4,9 @@ import { ArrowRight, Calendar, GraphUp, MediaImage, ViewGrid } from "iconoir-rea
 import type { Brief, Episode, Pack } from "@/src/contracts/ops-types";
 import { formatNumber, formatRate, sameDayInShanghai, summarize } from "./ops-data";
 
-export function MorningBrief({ brief, packs, modelLabel, onEpisode, onGallery, onInsights, discovery }: {
+export function MorningBrief({ brief, packs, modelLabel, onEpisode, onGallery, onInsights, batch, discovery }: {
   brief?: Brief; packs: Pack[]; modelLabel: string; onEpisode(episode: Episode): void; onGallery(): void; onInsights(): void;
-  discovery?: ReactNode;
+  batch?: ReactNode; discovery?: ReactNode;
 }) {
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86_400_000);
@@ -34,6 +34,7 @@ export function MorningBrief({ brief, packs, modelLabel, onEpisode, onGallery, o
         </div>
         <h1>今日运营</h1>
       </div>
+      {batch}
       <Newsroom/>
       <div className="ops-brief-grid">
         <div className="ops-kpi"><span>昨日发布 · 首轮试聊</span><strong>{reported ? formatNumber(totals.guestTurn1Users) : "—"}{reported > 0 && <small> 人</small>}</strong>

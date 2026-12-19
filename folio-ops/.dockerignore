@@ -17,6 +17,8 @@ cloudflare
 wrangler.*
 docs
 scripts
+!scripts/batch-loop.cjs
+!scripts/start-batch.cjs
 tests
 .pi/**
 !.pi/skills/

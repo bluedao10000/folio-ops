@@ -7,7 +7,7 @@ export const styleLabels: Record<VisualStyle, string> = {
   original: "原作还原", scene: "剧情定格", free: "自由创作",
   diagonal_split: "斜切分镜", micro_expression: "微表情特写", contrast_comic: "反差双格", clue_board: "线索海报",
 };
-export type PackStatus = "DRAFT" | "APPROVED" | "PUBLISHED" | "ARCHIVED";
+export type PackStatus = "DRAFT" | "RETURNED" | "APPROVED" | "PUBLISHED" | "ARCHIVED";
 export type Channel = "xiaohongshu" | "bilibili" | "community" | "tieba";
 export type Mode = "morning" | "studio" | "gallery" | "insights";
 export interface EpisodeRef { workSlug: string; chapterSlug: string }
@@ -43,7 +43,7 @@ export interface PackFilters {
   channel?: Channel; minRate?: number; search?: string;
 }
 export interface PackChange {
-  packId: string; version: number; status: Exclude<PackStatus, "DRAFT">; externalPostUrl?: string;
+  packId: string; version: number; status: Exclude<PackStatus, "DRAFT" | "RETURNED">; externalPostUrl?: string;
 }
 export type Artifact = {kind:"pack"; pack: Pack}
   | {kind:"pack_action"; changes: PackChange[]}
@@ -65,7 +65,7 @@ export interface ChatMessage {role: "user"|"assistant"; text: string; artifacts?
 export type OpsEvent =
   | {type:"session"; sessionId:string; provider:Provider; model:string; demo:boolean}
   | {type:"text_delta"; delta:string}
-  | {type:"tool"; tool:ToolName; phase:"start"|"end"|"error"; label:string}
+  | {type:"tool"; tool:ToolName; phase:"start"|"end"|"error"; label:string; detail?:string}
   | {type:"artifact"; artifact:Artifact}
   | {type:"error"; message:string}
   | {type:"done"};

@@ -14,6 +14,7 @@ import { creativePicture, renderChat, typeset } from "./media";
 import { copyBody, copyTitle, coverReferenceLimit, uuid } from "./validation";
 
 interface TurnOptions {
+  jobId?: string;
   request: ChatRequest;
   action: Action;
   instruction: string;
@@ -50,7 +51,7 @@ function mediaObjectId(mediaUrl: string | undefined) {
 const composition: Record<VisualStyle, string> = {
   original: "以第一张截图为底图，画面宽度铺满，只向上下自然扩边。严格保留原有脸型、眼睛颜色、发型、服饰、表情、视线和姿势。延续原有线条、色块、光线和背景，勿重画脸，勿加动作、道具、人物、特效或写实纹理。",
   scene: "沿用参考图人物相貌、服装和原作画风，描绘一个符合剧情的自然瞬间，不夸张表演。",
-  free: "按编辑要求自由构图。",
+  free: "按编辑的自然语言描述创作海报主视觉；如提供参考图，结合参考图中的人物形象、服装或画风进行创作。",
   diagonal_split: "用锐利斜线切开两个镜头。大格用全景交代人群、空间和环境氛围，小格贴近暗处的眼神、指尖或反常道具。让透视沿接缝延伸。",
   micro_expression: "让表情替角色说出心里话。极近景抓住眼神避让、嘴角强忍的笑或按住杯沿的指尖，半张脸吃到侧光，虚焦处留给标题。",
   contrast_comic: "上下两格形成动作反差，保留同一道具或视线接续，分别使用暖硬光和冷柔光。",
@@ -98,7 +99,7 @@ type CoverReference = {
 const referenceCatalogLimit = 6;
 
 export class CampaignTurn {
-  readonly packId = randomUUID();
+  readonly packId: string;
   readonly channel: Channel;
   readonly visualStyle: VisualStyle;
   private hooks?: Hooks;
@@ -111,12 +112,14 @@ export class CampaignTurn {
   private renderCalls = 0;
   private ready?: Pack;
   private lastFailure?: string;
+  private toolFailure?: string;
   private previews = 0;
   private recordsShown = false;
   private insightsShown = false;
   private readonly referencesByWork = new Map<string, Promise<CoverReference[]>>();
 
   constructor(readonly options: TurnOptions) {
+    this.packId = options.jobId ?? randomUUID();
     const { action, request, source } = options;
     this.channel = source && (request.regenerate || ["edit", "polish"].includes(action))
       ? source.link.channel : request.channel ?? "xiaohongshu";
@@ -127,8 +130,19 @@ export class CampaignTurn {
     if (!this.options.signal.aborted) this.options.emit({ type: "artifact", artifact });
   }
 
+  clearToolFailure() {
+    this.toolFailure = undefined;
+  }
+
+  consumeToolFailure() {
+    const failure = this.toolFailure;
+    this.toolFailure = undefined;
+    return failure;
+  }
+
   failed(error: unknown): string {
     this.lastFailure = usableError(error, "运营工具暂不可用");
+    this.toolFailure = this.lastFailure;
     return this.lastFailure;
   }
 
@@ -190,6 +204,7 @@ export class CampaignTurn {
     const selected = selectReferences(choices, preferred, this.visualStyle !== "free");
     this.selectedIds = selected;
     if (original && prior && !ids.length && (selected.length === 0 || prior.reference_ids.length)) return [prior.base_id, ...selected.slice(0,3)];
+    if (original && ids.length) return [prior?.base_id ?? mediaObjectId(original.mediaUrl), ...selected.slice(0, 3)];
     if (original && !selected.length) return [mediaObjectId(original.mediaUrl)];
     return selected;
   }
@@ -221,7 +236,7 @@ export class CampaignTurn {
   private async cover(asset: Asset, workSlug: string, prompt: string, references: string[], signal: AbortSignal, editing = false) {
     const { request, sessionId, source } = this.options;
     if (request.provider === "openai") {
-      const scope = JSON.stringify([sessionId, request.message, request.packId, request.regenerate ?? false,
+      const scope = JSON.stringify([this.options.jobId ?? sessionId, request.message, request.packId, request.regenerate ?? false,
         this.channel, this.visualStyle, workSlug, this.hooks?.chapterSlug ?? source?.chapterSlug,
         this.hooks?.characterSlug ?? source?.characterSlug, this.hooks?.sceneId, editing ? "edit" : "generate", references]);
       if (this.deliveryScope && this.deliveryScope !== scope) throw new OpsError("请在新一轮切换出图任务");

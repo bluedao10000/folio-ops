@@ -77,7 +77,7 @@ export function PackActions({ pack, busy = false, archive = false, onSave }: {
             <Check width={15} height={15} />定稿
           </button>
         )}
-        {onSave && archive && pack.status !== "ARCHIVED" && (
+        {onSave && archive && pack.status !== "RETURNED" && pack.status !== "ARCHIVED" && (
           <button type="button" className="ops-button ops-secondary" disabled={busy} onClick={() => void save("ARCHIVED")}>
             <Archive width={15} height={15} />归档
           </button>

@@ -43,7 +43,7 @@ const actionTools: Record<Action, readonly ToolName[]> = {
   chat: ["folio_get_episode_hooks", "manage_packs"],
 };
 
-const studioDirective = `根据编辑本轮实际要求选择工具。明确要求画海报、做封面或制作图文包时，用工作上下文确定剧集，依次读取当集剧情、生成封面、渲染试聊并保存配文。每一步等前一步成功。修改当前封面时，使用当前图 1 的资产标识调用修订工具。缺少必要的剧集或图文包时先问编辑。普通对话直接回答，需要时查询剧情、图库或漏斗。`;
+const studioDirective = `根据编辑本轮实际要求选择工具。明确要求画海报、做封面或制作图文包时，优先使用工作上下文里的 episode；若未显式选定，可根据编辑描述中的作品名、角色或集数从 availableEpisodes 匹配对应剧集，依次读取当集剧情、生成封面、渲染试聊并保存配文。每一步等前一步成功。默认 free 模式完整遵循编辑的自然语言画面描述，无论是否附带参考图都可直接出图。修改当前封面时，使用当前图 1 的资产标识调用修订工具。确实无法判断对应哪一集时再简短询问编辑。普通对话直接回答，需要时查询剧情、图库或漏斗。`;
 const naturalLedgerDirective = `图库查询使用 query，漏斗查询使用 insights。作品使用已知 workSlug 筛选。仅在编辑明确要求变更时使用 preview。登记已发布需选定源图文包并提供实际帖子链接。`;
 
 export async function getBrief(): Promise<Brief> {
@@ -103,7 +103,7 @@ async function messageFor(turn: CampaignTurn) {
   return `${[directive, regenerate].filter(Boolean).join("\n")}\n\n工作上下文：\n${context}\n\n编辑指令：\n${instruction || "执行当前操作"}`;
 }
 
-export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: AbortSignal): Promise<void> {
+export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: AbortSignal, jobId?: string): Promise<void> {
   const parsed = chatRequest.safeParse(raw);
   if (!parsed.success) {
     emit({ type: "error", message: "对话参数无效" });
@@ -162,7 +162,7 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
       ? await waitWithSignal(episodesForBrief(), signal) : undefined;
     const availableEpisodes = action === "pack" || studio ? catalog?.episodes ?? [] : [];
     const knownWorks = catalog?.works ?? [];
-    const turn = new CampaignTurn({ request, action, instruction, source, availableEpisodes, knownWorks, sessionId,
+    const turn = new CampaignTurn({ jobId, request, action, instruction, source, availableEpisodes, knownWorks, sessionId,
       model: request.models?.text ?? gateway?.text ?? modelId, imageModel: request.models?.image ?? gateway?.image ?? imageModel(request.provider), emit, signal });
     if (action === "edit" && /^排版(?:\s|$)/u.test(instruction)) {
       await turn.retype(instruction.slice(2).trim() || source!.title);
@@ -233,7 +233,11 @@ export async function runChat(raw: ChatRequest, emit: Emit, incomingSignal: Abor
       } else if (event.type === "tool_execution_start" && isToolName(event.toolName)) {
         emit({ type: "tool", tool: event.toolName, phase: "start", label: toolLabels[event.toolName] });
       } else if (event.type === "tool_execution_end" && isToolName(event.toolName)) {
-        emit({ type: "tool", tool: event.toolName, phase: event.isError ? "error" : "end", label: toolLabels[event.toolName] });
+        const detail = event.isError
+          ? turn.consumeToolFailure() ?? (event.toolName === "folio_get_episode_hooks"
+            ? "缺少有效的作品或章节标识，请先用 @ 选择剧集" : "工具参数无效或执行失败")
+          : undefined;
+        emit({ type: "tool", tool: event.toolName, phase: event.isError ? "error" : "end", label: toolLabels[event.toolName], ...(detail && { detail }) });
       }
     });
 

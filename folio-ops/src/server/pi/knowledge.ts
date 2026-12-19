@@ -90,7 +90,7 @@ export async function getHooks(ref: EpisodeChoice, signal: AbortSignal): Promise
     sceneId: shortText(preferredScene?.id, 160),
     characterSlug: shortText(preferredScene?.character, 160),
     characterName: shortText(preferredScene?.characterName, 120),
-    question: shortText(notes.find(note => note.question)?.question ?? preferredScene?.prompt, 600),
+    question: shortText(notes.find(note => note.question)?.question ?? preferredScene?.prompt ?? chapter.edition_question, 600),
   };
   if (!character.sceneId && !validPublication) {
     const candidate = publicScenes.find(scene => sceneSlug.safeParse(scene.slug).success
@@ -111,8 +111,11 @@ export async function getHooks(ref: EpisodeChoice, signal: AbortSignal): Promise
 
   const episode = validPublication?.episode ?? chapter.episode;
   const hook = shortText(notes.find(note => note.hook)?.hook, 1200)
-    || shortText(chapter.intro, 1200) || shortText(content[0]?.text, 1200);
+    || shortText(chapter.edition_hook, 1200) || shortText(chapter.intro, 1200) || shortText(content[0]?.text, 1200);
   if (typeof episode !== "number" || !Number.isSafeInteger(episode) || episode < 1 || !hook || !character.characterName) {
+    if (!character.characterName && !token && !validPublication && !publicScenes.length) {
+      throw new OpsError("该剧集缺少公开角色场景，请检查 CONTENT_ROLEPLAY_TOKEN 配置");
+    }
     throw new OpsError("该剧集缺少可用的角色场景或剧情钩子");
   }
   return {
@@ -138,36 +141,108 @@ export async function weeklyEpisodes(signal: AbortSignal): Promise<WeeklyCatalog
   };
   if (!process.env.CONTENT_API_URL) return { episodes: [], works: [], warning: "尚未配置 Folio 内容服务" };
 
-  const response = await knowledge("weekly-updates?region=cn", signal);
-  if (!Array.isArray(response?.items)) throw new OpsError("Folio 周更数据暂不可用");
+  const [weeklyRes, latestRes, worldsRes] = await Promise.allSettled([
+    knowledge("weekly-updates?region=cn", signal),
+    knowledge("latest-updates?region=cn", signal),
+    knowledge("worlds", signal),
+  ]);
+  const weeklyItems = weeklyRes.status === "fulfilled" && Array.isArray(weeklyRes.value?.items)
+    ? records(weeklyRes.value.items) : undefined;
+  const latestItems = latestRes.status === "fulfilled" && Array.isArray(latestRes.value?.items)
+    ? records(latestRes.value.items) : undefined;
+  const worldItems = worldsRes.status === "fulfilled" && Array.isArray(worldsRes.value?.items)
+    ? records(worldsRes.value.items) : undefined;
+  if (!weeklyItems && !latestItems && !worldItems) throw new OpsError("Folio 周更数据暂不可用");
 
-  const items = records(response.items);
   const titles = new Map<string, string>();
-  for (const item of items) {
+  const feedItems = [...(weeklyItems ?? []), ...(latestItems ?? [])];
+  for (const item of feedItems) {
     const work = slug.safeParse(item.work);
     const title = shortText(item.workName, 200);
     if (work.success && title && !title.includes("\0") && (item.status === "aired" || item.status === "scheduled")) {
       titles.set(work.data, title);
     }
   }
-  const aired = items
-    .filter(item => item.status === "aired" && asDate(item.airedAt)
-      && slug.safeParse(item.work).success && slug.safeParse(item.chapter).success)
-    .sort((a, b) => Date.parse(String(b.airedAt)) - Date.parse(String(a.airedAt))).slice(0, 16);
-  const episodes: Episode[] = [];
-  let warning: string | undefined;
-  for (let offset = 0; offset < aired.length; offset += 4) {
-    signal.throwIfAborted();
-    const results = await Promise.allSettled(aired.slice(offset, offset + 4).map(async item => ({
-      ...project(await getHooks({ workSlug: String(item.work), chapterSlug: String(item.chapter) }, signal)),
-      airedAt: asDate(item.airedAt),
-    })));
-    for (const result of results) {
-      if (result.status === "fulfilled") episodes.push(result.value);
-      else warning = "部分周更缺少可用的剧集或角色资料";
+  const publishedWorks: string[] = [];
+  for (const world of worldItems ?? []) {
+    const work = slug.safeParse(world.slug);
+    const title = shortText(world.title, 200);
+    if (work.success && title && !title.includes("\0")) {
+      if (!titles.has(work.data)) titles.set(work.data, title);
+      publishedWorks.push(work.data);
     }
   }
-  signal.throwIfAborted();
+
+  const candidateMap = new Map<string, { workSlug: string; chapterSlug: string; airedAt?: string }>();
+  for (const item of feedItems) {
+    const airedAt = asDate(item.airedAt);
+    if (item.status !== "aired" || !airedAt || !slug.safeParse(item.work).success || !slug.safeParse(item.chapter).success) {
+      continue;
+    }
+    const workSlug = String(item.work);
+    const chapterSlug = String(item.chapter);
+    const key = `${workSlug}/${chapterSlug}`;
+    const existing = candidateMap.get(key);
+    if (!existing || Date.parse(airedAt) > Date.parse(existing.airedAt ?? "")) {
+      candidateMap.set(key, { workSlug, chapterSlug, airedAt });
+    }
+  }
+
+  const maxCandidates = 16;
+  const candidates = [...candidateMap.values()]
+    .sort((a, b) => Date.parse(b.airedAt ?? "") - Date.parse(a.airedAt ?? ""))
+    .slice(0, maxCandidates);
+
+  // Backfill from published works catalog when weekly + latest feeds leave slots open.
+  if (candidates.length < maxCandidates && publishedWorks.length > 0 && !signal.aborted) {
+    const coveredWorks = new Set(candidates.map(item => item.workSlug));
+    const extraWorks = publishedWorks.filter(work => !coveredWorks.has(work)).slice(0, maxCandidates - candidates.length);
+    const worldPages = await Promise.allSettled(extraWorks.map(work => knowledge(`worlds/${work}`, signal)));
+    for (let i = 0; i < extraWorks.length; i++) {
+      const result = worldPages[i];
+      if (result.status !== "fulfilled" || !result.value) continue;
+      const chapters = records(result.value.chapters)
+        .filter(item => item.read_state === "readable" && slug.safeParse(item.slug).success);
+      const latest = chapters.at(-1);
+      if (!latest) continue;
+      const workSlug = extraWorks[i];
+      const chapterSlug = String(latest.slug);
+      if (!candidateMap.has(`${workSlug}/${chapterSlug}`)) {
+        candidates.push({ workSlug, chapterSlug });
+      }
+    }
+  }
+
+  const episodes: Episode[] = [];
+  let warning: string | undefined;
+  let failedCount = 0;
+  let missingRoleplayToken = false;
+  for (let offset = 0; offset < candidates.length; offset += 6) {
+    if (signal.aborted) {
+      warning = "部分剧集读取超时，已先加载部分剧集";
+      break;
+    }
+    const results = await Promise.allSettled(candidates.slice(offset, offset + 6).map(async item => {
+      const hooks = await getHooks({ workSlug: item.workSlug, chapterSlug: item.chapterSlug }, signal);
+      return { ...project(hooks), airedAt: item.airedAt ?? hooks.airedAt };
+    }));
+    for (const result of results) {
+      if (result.status === "fulfilled") episodes.push(result.value);
+      else {
+        failedCount++;
+        if (result.reason instanceof OpsError && result.reason.message.includes("CONTENT_ROLEPLAY_TOKEN")) {
+          missingRoleplayToken = true;
+        }
+      }
+    }
+  }
+  if (episodes.length === 0 && signal.aborted) signal.throwIfAborted();
+  if (failedCount > 0) {
+    warning ??= missingRoleplayToken
+      ? "部分剧集缺少公开角色场景，请检查 CONTENT_ROLEPLAY_TOKEN 配置"
+      : "部分周更缺少可用的剧集或角色资料";
+  }
+  episodes.sort((a, b) => (Date.parse(b.airedAt ?? "") || 0) - (Date.parse(a.airedAt ?? "") || 0));
   for (const episode of episodes) titles.set(episode.workSlug, episode.workTitle);
   const works = Array.from(titles, ([workSlug, workTitle]) => ({ workSlug, workTitle }));
   return { episodes, works, warning };

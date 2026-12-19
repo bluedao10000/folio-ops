@@ -149,7 +149,7 @@ export async function authorize(
 ): Promise<EditorIdentity | Response> {
   const url = new URL(request.url);
   const authorization = request.headers.get("authorization") ?? "";
-  const cron = url.pathname === cronPath || url.pathname === discoveryCronPath;
+  const cron = url.pathname === "/api/internal/batches" || url.pathname === cronPath || url.pathname === discoveryCronPath;
   if (url.pathname === "/api/metrics" || cron) {
     if (request.method !== "POST") return reject(405, "需要 POST");
     const secret = cron ? env.CRON_SECRET : env.METRICS_TOKEN;

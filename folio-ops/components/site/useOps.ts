@@ -37,7 +37,7 @@ export function useBrief() {
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    const timeout = window.setTimeout(() => request.abort(), 15_000);
+    const timeout = window.setTimeout(() => request.abort(), 20_000);
     try {
       const response = await fetch("/api/brief", { cache: "no-store", signal: request.signal });
       if (!response.ok) throw new Error(await errorMessage(response, "简报读取失败"));
@@ -119,9 +119,9 @@ export interface SendOptions {
   visualStyle?: VisualStyle;
 }
 
-const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", visualStyle: "original" });
+const freshThread = (): Thread => ({ turns: [], channel: "xiaohongshu", visualStyle: "free" });
 
-async function readChat(response: Response, emit: (event: OpsEvent) => void) {
+export async function readChat(response: Response, emit: (event: OpsEvent) => void) {
   if (!response.ok) throw new Error(await errorMessage(response, "连接 Pi 失败"));
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new Error("Pi 返回了无法读取的会话流");
@@ -220,12 +220,12 @@ export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack
   }, [change, navigate, switchThread, threads]);
 
   const chooseEpisode = useCallback((episode: Episode) => {
-    change(keyRef.current, (value) => ({ ...value, episode, referenceIds: undefined, packId: undefined }));
+    change(keyRef.current, (value) => ({ ...value, episode, packId: undefined, visualStyle: "free" }));
     navigate("studio");
   }, [change, navigate]);
 
   const clearEpisode = useCallback(() => {
-    change(keyRef.current, (value) => ({ ...value, episode: undefined, referenceIds: undefined }));
+    change(keyRef.current, (value) => ({ ...value, episode: undefined }));
   }, [change]);
 
   const chooseChannel = useCallback((channel: Channel) => {
@@ -294,7 +294,7 @@ export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack
             creative = true;
             resultMode = "studio";
             upsert([artifact.pack]);
-            change(request.key, (value) => ({ ...value, packId: artifact.pack.id, episode: undefined, channel: artifact.pack.link.channel }));
+            change(request.key, (value) => ({ ...value, packId: artifact.pack.id, episode: undefined, referenceIds: undefined, channel: artifact.pack.link.channel }));
             updateTurn(request, (turn) => ({ ...turn, result: { packId: artifact.pack.id, title: artifact.pack.title } }));
           } else if (artifact.kind === "pack_action") {
             updateTurn(request, (turn) => ({ ...turn, actions: [...(turn.actions ?? []), artifact.changes] }));

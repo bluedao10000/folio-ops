@@ -1,4 +1,5 @@
 "use client";
+import { decisionAdvice, decisionSummary } from "./decisionAdvice";
 import { useState, useEffect } from "react";
 type Item = {
   work: string;
@@ -114,7 +115,8 @@ export function Newsroom() {
         {p.daily_images}
       </p>
       {error && <p role="alert">请求失败或版本变化，请刷新重试。</p>}
-      {data.plan && <p>{data.plan}</p>}
+      {pending > 0 && <p>待决策分类　{decisionSummary(rows)}</p>}
+      {data.plan && <p>选题建议　{data.plan}</p>}
       <details open={pending > 0}>
         <summary>内容进度与近七日表现</summary>
         <select
@@ -145,12 +147,13 @@ export function Newsroom() {
                 {x.metrics.chapter_complete || 0}　开聊 {x.metrics.turn1 || 0}
                 　两轮 {x.metrics.turn2 || 0}（每日去重累加）
               </small>
-              {x.issue && <p>{x.issue}</p>}
               {x.stage === "decision" && (
                 <p>
-                  连续复核未通过。建议先暂缓，资料更新后再制作。当前线上内容保持不变。
+                  <strong>{decisionAdvice(x.issue)[0]}　</strong>
+                  {decisionAdvice(x.issue)[1]}
                 </p>
               )}
+              {x.issue && <p>{x.issue}</p>}
               {x.stage === "verified" ? (
                 <button onClick={() => act(x, "restore")}>恢复旧版</button>
               ) : (

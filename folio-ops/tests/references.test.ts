@@ -56,6 +56,20 @@ test("private references, episode isolation, clean base and model-free retype", 
     assert.equal(next.pack.title,"试试新标题");
     assert.notEqual(next.pack.id,first.pack.id);
     assert(!next.events.some(e=>e.type==="tool"));
+    const genericRes = await POST(new Request("https://example.org/api/references", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data }),
+    }));
+    assert.equal(genericRes.status, 201);
+    const generic = await genericRes.json() as { id: string };
+    const freeWithAttach = await run({
+      provider: "openai", mode: "studio", message: "/pack 暖调光影海报", episode, visualStyle: "free", referenceIds: [generic.id],
+    });
+    assert.deepEqual(freeWithAttach.base.reference_ids, [generic.id]);
+    const freeTextOnly = await run({
+      provider: "openai", mode: "studio", message: "/pack 纯文字描述生成海报", episode, visualStyle: "free",
+    });
+    assert.deepEqual(freeTextOnly.base.reference_ids, []);
   } finally {
     await db.pool.end(); await pg.stop(); await rm(root,{recursive:true,force:true});
   }

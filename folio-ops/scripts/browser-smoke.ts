@@ -110,9 +110,13 @@ async function exercise(page: Page) {
   assert(await page.locator("html.dark").count());
   await capture("morning-dark");
   await get("theme-toggle").click();
+  const sample = await (await import("sharp")).default({ create: { width: 240, height: 320, channels: 3, background: "#345" } }).png().toBuffer();
+  const uploadDone = page.waitForResponse(r => r.url() === origin + "/api/references" && r.request().method() === "POST");
+  await page.locator('[data-testid="attach-image-input"]').first().setInputFiles({ name: "ref.png", mimeType: "image/png", buffer: sample });
+  assert.equal((await uploadDone).status(), 201);
+  await get("attached-image").waitFor();
   await get("prompt-input").fill("@");
   await page.getByRole("option", { name: /猫猫/ }).first().click();
-  await get("visual-style-micro_expression").click();
   assert.equal(await get("text-model").inputValue(), "demo/fast");
   const created = await send("画一张夜宴海报，提升开聊转化率");
   assert(created.some(e => e.type === "tool" && e.tool === "generate_creative_meme" && e.phase === "end"));
@@ -122,7 +126,7 @@ async function exercise(page: Page) {
   const [pack] = (await readBrief()).packs;
   assert.equal(pack.status, "DRAFT");
   assert.equal(pack.selectedProvider, "openai");
-  assert.equal(pack.visualStyle, "micro_expression");
+  assert.equal(pack.visualStyle, "free");
   const copy = pack.assets.find(asset => asset.slot === "social_copy");
   assert(copy?.copyTitle && copy.copyBody);
   assert(!/[\r\n]/.test(copy.copyTitle) && [...copy.copyTitle].length <= 20);
@@ -229,8 +233,8 @@ async function exercise(page: Page) {
     return response.body();
   }
   let source = latest[0];
-  for (const action of ["edit-title", "edit-lighting", "edit-copy"]) {
-    const edited = await chatAction(() => get(action).click());
+  for (const instruction of ["/edit 增强海报的电影光影，拉开主光和背景层次", "/edit 改成冷蓝色夜宴氛围"]) {
+    const edited = await send(instruction);
     assert(edited.some(e => e.type === "tool" && e.tool === "edit_creative_meme" && e.phase === "end"));
     const next = (await readBrief()).packs[0];
     assert.notEqual(next.id, source.id);
@@ -311,6 +315,52 @@ async function exercise(page: Page) {
   await capture("mobile-table");
   await get("mode-morning").click();
   await capture("mobile");
+  await page.unroute("**/api/models*");
+  await page.reload();
+  await get("brief-episode").waitFor();
+  const desk = page.getByRole("region", { name: "批量创作" });
+  await desk.getByRole("button", {name:"演示归组"}).click();
+  await desk.getByRole("button", {name:"只选推荐"}).click();
+  const topics = desk.locator(".batch-topic input");
+  assert(await topics.count() >= 2);
+  for(let i=1;i<await topics.count();i++) await topics.nth(i).uncheck();
+  const batchBefore = (await readBrief()).packs;
+  await desk.getByRole("button", {name:"生成 2 版草稿"}).click();
+  await desk.getByRole("status").filter({hasText:/已加入后台队列/}).waitFor();
+  await page.reload();
+  await desk.getByTestId("batch-review").click();
+  await desk.getByText(/AI 质检 90 分/).nth(1).waitFor({timeout:60000});
+  const made=(await readBrief()).packs.filter(p=>!batchBefore.some(old=>old.id===p.id));
+  assert.equal(made.length,2);
+  assert.equal(new Set(made.map(p=>p.title)).size,2);
+  assert(made.every(p=>p.status==="DRAFT" && !p.publishedAt));
+  const group = desk.locator("section").filter({hasText:"角色与剧情"}).first();
+  await group.locator("input").first().check();
+  await group.locator("article input").last().uncheck();
+  await capture("batch-mobile");
+  await group.getByRole("button",{name:"通过 1 版"}).click();
+  await desk.getByRole("status").filter({hasText:/已通过 1 版/}).waitFor();
+  await group.locator("input").first().check();
+  await group.getByRole("button",{name:"退回 1 版"}).click();
+  await desk.getByLabel("修改意见").fill("改成线索式标题");
+  await desk.getByRole("button",{name:"确认退回"}).click();
+  await desk.getByRole("status").filter({hasText:/已退回 1 版/}).waitFor();
+  const final=(await readBrief()).packs.filter(p=>made.some(m=>m.id===p.id));
+  assert.deepEqual(final.map(p=>p.status).sort(),["APPROVED","RETURNED"]);
+  assert(final.every(p=>!p.publishedAt));
+  await desk.getByTestId("batch-returned").click();
+  await desk.getByText(/退回意见.*改成线索式标题/).waitFor();
+  await desk.getByRole("button",{name:"按意见返工"}).click();
+  await desk.getByText(/返工稿.*改成线索式标题/).waitFor({timeout:60000});
+  assert.equal((await readBrief()).packs.length,batchBefore.length+3);
+  await group.getByRole("button",{name:"重新生成"}).first().click();
+  await group.locator("article").nth(1).waitFor({timeout:60000});
+  const regenerated=await readBrief();
+  assert.equal(regenerated.packs.length,batchBefore.length+4);
+  assert.equal(regenerated.packs[0].status,"DRAFT");
+  await group.getByRole("button",{name:"修改"}).first().click();
+  await get("slide-2").waitFor();
+  console.info("PASS · grouping / exceptions / two variants / review / return without publishing");
   assert.deepEqual(errors, []);
 }
 
@@ -319,7 +369,8 @@ try {
   const { installDemoSnapshot } = await import("./demo-snapshot");
   await installDemoSnapshot(db.url);
   await cp(".next/static", ".next/standalone/.next/static", { recursive: true });
-  const next = spawn(process.execPath, [".next/standalone/server.js"], {
+  for(const name of ["batch-loop.cjs","start-batch.cjs"])await cp("scripts/"+name,".next/standalone/"+name);
+  const next = spawn(process.execPath, [".next/standalone/start-batch.cjs"], {
     stdio: "inherit",
     env: { ...process.env, HOSTNAME: "127.0.0.1", PORT: String(port), OPS_ORIGIN: origin,
       OPS_APP_ROOT: process.cwd(), CHROMIUM_PATH: await resolveChromiumPath() },

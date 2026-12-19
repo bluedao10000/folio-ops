@@ -128,6 +128,72 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
   }
 });
 
+test("weeklyEpisodes falls back to latest-updates and published worlds, preserves partial timeout results, and flags missing roleplay token", async (t) => {
+  const token = randomUUID();
+  Object.assign(process.env, {
+    OPS_DEMO: "0", CONTENT_API_URL: "https://content.example", CONTENT_ROLEPLAY_TOKEN: token,
+  });
+  const enchanterAired = "2026-12-15T15:35:25Z";
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const req = new Request(url, init);
+    const { pathname } = new URL(req.url);
+    if (pathname.endsWith("/weekly-updates")) return Response.json({ items: [] });
+    if (pathname.endsWith("/latest-updates")) return Response.json({ items: [
+      { work: "enchanter-second-life-tv-2026", chapter: "episode-11", workName: "被放逐的作弊赋予魔术师享受随心所欲的第二人生。", episode: 11, airedAt: enchanterAired, status: "aired" },
+    ] });
+    if (pathname.endsWith("/worlds")) return Response.json({ items: [
+      { slug: "enchanter-second-life-tv-2026", title: "被放逐的作弊赋予魔术师享受随心所欲的第二人生。" },
+      { slug: "apothecary-diaries-s3-2026", title: "药屋少女的呢喃" },
+    ] });
+    if (pathname.endsWith("/worlds/apothecary-diaries-s3-2026")) return Response.json({
+      chapters: [{ slug: "episode-11", episode: 11, read_state: "readable" }],
+    });
+    if (pathname.endsWith("/worlds/enchanter-second-life-tv-2026/chapters/episode-11")) return Response.json({
+      work: { title: "被放逐的作弊赋予魔术师享受随心所欲的第二人生。" },
+      chapter: { slug: "episode-11", episode: 11, title: "玛蒂娜重新走出家门", edition_hook: "玛蒂娜因冒称A级冒险者而躲进家中。", edition_question: "莉莉准备了什么作战计划？" },
+      blocks: [], scenes: [],
+    });
+    if (pathname.endsWith("/worlds/enchanter-second-life-tv-2026/episodes/episode-11/roleplay")) {
+      if (req.headers.get("authorization") !== "Bearer " + token) return new Response(null, { status: 404 });
+      return Response.json({
+        work: "enchanter-second-life-tv-2026", chapter: "episode-11", episode: 11,
+        regions: { cn: enchanterAired },
+        scenes: [{ id: "episode-conversation", character: "cast-rein", characterName: "雷恩", prompt: "玛蒂娜为何躲在家里？" }],
+        editorial: {},
+      });
+    }
+    if (pathname.endsWith("/worlds/apothecary-diaries-s3-2026/chapters/episode-11")) return Response.json({
+      work: { title: "药屋少女的呢喃" },
+      chapter: { slug: "episode-11", episode: 11, title: "宴席上的虫患与舞步", intro: "西都宴会暗流涌动。" },
+      blocks: [], scenes: [{ slug: "banquet", title: "宴席" }],
+    });
+    if (pathname.endsWith("/worlds/apothecary-diaries-s3-2026/scenes/banquet")) return Response.json({
+      scene_cast: [{ slug: "maomao", name: "猫猫" }],
+    });
+    return new Response(null, { status: 404 });
+  });
+
+  const full = await weeklyEpisodes(signal);
+  assert.equal(full.warning, undefined);
+  assert.deepEqual(full.episodes.map(e => `${e.workSlug}/${e.chapterSlug}`), [
+    "enchanter-second-life-tv-2026/episode-11",
+    "apothecary-diaries-s3-2026/episode-11",
+  ]);
+  assert.equal(full.episodes[0].characterName, "雷恩");
+  assert.equal(full.episodes[0].sceneId, "episode-conversation");
+  assert.equal(full.works.length, 2);
+
+  delete process.env.CONTENT_ROLEPLAY_TOKEN;
+  await assert.rejects(
+    getHooks({ workSlug: "enchanter-second-life-tv-2026", chapterSlug: "episode-11" }, signal),
+    (error: Error) => error instanceof OpsError && /CONTENT_ROLEPLAY_TOKEN/.test(error.message),
+  );
+  const partial = await weeklyEpisodes(signal);
+  assert.equal(partial.episodes.length, 1);
+  assert.equal(partial.episodes[0].workSlug, "apothecary-diaries-s3-2026");
+  assert.ok(partial.warning);
+});
+
 test("Gemini accepts JPEG and WebP for generation and editing, then returns PNG bytes", async (t) => {
   Object.assign(process.env, { OPS_DEMO: "0", GEMINI_API_KEY: randomUUID() });
   const source = sharp({ create: { width: 192, height: 256, channels: 3, background: "#267" } });

@@ -5,7 +5,7 @@ import {
   type OpsEvent, type Pack, type PackChange, type PackStatus,
 } from "@/src/contracts/ops-types";
 
-const packStatuses = ["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"] as const;
+const packStatuses = ["DRAFT", "RETURNED", "APPROVED", "PUBLISHED", "ARCHIVED"] as const;
 const channelIds = ["xiaohongshu", "bilibili", "community", "tieba"] as const;
 const toolNames = [
   "folio_get_episode_hooks", "generate_creative_meme", "edit_creative_meme",
@@ -49,7 +49,7 @@ const artifact = z.discriminatedUnion("kind", [
 export const eventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session"), sessionId: string, provider: z.enum(providers), model: string, demo: z.boolean() }),
   z.object({ type: z.literal("text_delta"), delta: string }),
-  z.object({ type: z.literal("tool"), tool: z.enum(toolNames), phase: z.enum(["start", "end", "error"]), label: string }),
+  z.object({ type: z.literal("tool"), tool: z.enum(toolNames), phase: z.enum(["start", "end", "error"]), label: string, detail: optionalString }),
   z.object({ type: z.literal("artifact"), artifact }),
   z.object({ type: z.literal("error"), message: string }),
   z.object({ type: z.literal("done") }),
@@ -72,10 +72,10 @@ export const channelLabels: Record<Channel, string> = {
   xiaohongshu: "小红书", bilibili: "B站", community: "社群", tieba: "贴吧",
 };
 export const packLabels: Record<PackStatus, string> = {
-  DRAFT: "草稿", APPROVED: "已定稿", PUBLISHED: "已发布", ARCHIVED: "已归档",
+  RETURNED: "已退回", DRAFT: "草稿", APPROVED: "已定稿", PUBLISHED: "已发布", ARCHIVED: "已归档",
 };
 export const packTones: Record<PackStatus, string> = {
-  DRAFT: "neutral", APPROVED: "blue", PUBLISHED: "green", ARCHIVED: "neutral",
+  RETURNED: "orange", DRAFT: "neutral", APPROVED: "blue", PUBLISHED: "green", ARCHIVED: "neutral",
 };
 
 export const commands = [

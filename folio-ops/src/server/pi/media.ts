@@ -292,8 +292,8 @@ async function demoPicture({ provider, prompt, images, workSlug, visualStyle = "
   const domain = /域名|codeiy\.com/u.test(instruction);
   const warm = /暖|宫灯|夕照/u.test(instruction);
   const cool = /冷|蓝|夜色/u.test(instruction);
-  const palette = prompt.startsWith("青蓝逆光") ? "main{filter:hue-rotate(175deg)}" :
-    prompt.startsWith("金紫撞色") ? "main{filter:hue-rotate(-60deg) saturate(1.2)}" :
+  const palette = prompt.includes("青蓝逆光") ? "main{filter:hue-rotate(175deg)}" :
+    prompt.includes("金紫撞色") ? "main{filter:hue-rotate(-60deg) saturate(1.2)}" :
       source && warm ? "main{filter:sepia(.25) saturate(1.35) brightness(1.14)}" :
         source && cool ? "main{filter:hue-rotate(160deg) saturate(.8)}" :
           provider === "openai" ? "main{filter:hue-rotate(-12deg) saturate(1.13)}" : "";

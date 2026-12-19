@@ -20,12 +20,12 @@ export async function GET() {
   const {
     rows: [plan],
   } = await pool.query(
-    "select detail->>'note' as note from discovery.edition_log where action='plan' order by created desc limit 1",
+    "select detail->>'note' as note from discovery.edition_log where action='plan' and created > now()-interval '7 hours' order by created desc limit 1",
   );
   const { rows: history } = await pool.query(
     "select work,chapter,created,action,left(coalesce(detail->>'why',detail->>'problem',detail->>'note',detail->>'title'),260) note from discovery.edition_log where action not in ('image','text') order by created desc limit 50",
   );
-  return Response.json({ policy, rows, history, plan: plan?.note });
+  return Response.json({ policy, rows, history, plan: plan?.note?.startsWith('重点选题') ? plan.note : undefined });
 }
 const decision = z.object({
   action: z.enum(["retry", "defer", "restore"]),

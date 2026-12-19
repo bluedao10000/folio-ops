@@ -26,7 +26,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await db.pool.query("TRUNCATE growth.pi_sessions, growth.assets, growth.pack_links, growth.packs");
+  await db.pool.query("TRUNCATE batch.jobs,batch.returns,growth.pi_sessions, growth.assets, growth.pack_links, growth.packs");
 });
 
 after(async () => {
@@ -395,4 +395,51 @@ test("a Magpie turn retains its lease throughout slow image delivery", async t =
   const next = await db.store.acquireSession(id, true);
   assert.ok(Date.parse(next.lease) > Date.parse(lease));
   await db.store.finishSession(id, next.lease);
+});
+
+test("durable jobs deduplicate, fence claims, recover after restart and block premature decisions",async()=>{
+ const {apply,claim,snapshot}=await import("../src/server/batch/queue");
+ const {assess}=await import("../src/server/batch/worker");
+ const check={facts:true,character:true,layout:true,safety:true};
+ const report={score:92,approved:true,checks:check,why:"画面清晰，与剧情一致"};
+ assert(assess(report).approved);
+ assert(!assess({...report,score:79}).approved);
+ assert(!assess({...report,checks:{...check,safety:false}}).approved);
+ assert.throws(()=>assess({score:100}));
+ const {highlights,conflicts,questions,...episode}=(await import("../src/server/pi/fixtures")).demoEpisodes[0];
+ const models={text:"demo/standard",image:"demo/poster"};
+ const job={variant:0,group:"角色视角",episode,channel:"xiaohongshu"};
+ const batchId=randomUUID();
+ const submit={action:"enqueue",batchId,models,jobs:[job]};
+ await Promise.all([apply(submit,"a"),apply(submit,"a")]);
+ assert.equal((await snapshot()).jobs.length,1);
+ const claims=(await Promise.all([claim(),claim()])).filter(Boolean);
+ assert.equal(claims.length,1);
+ const [first]=claims;
+ await db.pool.query("update batch.jobs set expires=now()-interval '1 minute'");
+ const next=await claim();
+ assert.equal(next.id,first.id);
+ assert.notEqual(next.lease,first.lease);
+ const p=await save("queue-test");
+ await db.pool.query("update batch.jobs set id=$1,state='checking'",[p.id]);
+ const item={packId:p.id,version:p.version};
+ await assert.rejects(db.store.update([{...item,status:"APPROVED"}]),hasStatus(409));
+ await assert.rejects(db.store.update([{...item,status:"PUBLISHED",externalPostUrl:"https://example.org/p"}]),hasStatus(409));
+ await assert.rejects(apply({action:"return",items:[item],reason:" "},"editor"),hasStatus(400));
+ const other=await save("another-test");
+ await assert.rejects(apply({action:"return",items:[item,{packId:other.id,version:99}],reason:"缺少线索"},"a"),hasStatus(409));
+ assert.equal((await db.store.get(p.id))?.status,"DRAFT");
+ await apply({action:"return",items:[item],reason:"补充线索"},"editor");
+ assert.equal((await db.store.get(p.id))?.status,"RETURNED");
+ assert.equal((await snapshot()).returns[0].reason,"补充线索");
+ await assert.rejects(db.store.update([{...item,version:2,status:"APPROVED"}]),hasStatus(409));
+ const rework={...submit,batchId:randomUUID(),jobs:[{variant:1,group:"修订",sourceId:p.id,version:2}]};
+ await apply(rework,"editor");
+ await assert.rejects(apply({...rework,batchId:randomUUID()},"editor"),hasStatus(409));
+ const child=(await snapshot()).jobs.find(j=>j.rework)!;
+ assert.equal(child.sourceId,p.id);
+ await apply({action:"cancel",batchId:child.batchId},"editor");
+ assert.equal((await snapshot()).jobs.find(j=>j.id===child.id)?.state,"cancelled");
+ await apply({action:"retry",id:child.id,models},"editor");
+ assert.equal((await claim()).spec.reason,"补充线索");
 });

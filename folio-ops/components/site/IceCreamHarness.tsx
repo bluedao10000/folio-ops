@@ -2,9 +2,9 @@
 
 import { ArrowLeft, ArrowUpRight, ChatBubble, HalfMoon, MediaImage, RefreshDouble, Sparks, SunLight, ViewGrid, WarningCircle, Xmark } from "iconoir-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { useBatch } from "./useBatch";
+import { BatchDesk } from "./BatchDesk";
 import { useModels } from "../primitives/ModelPicker";
-import { ReferencePicker } from "../primitives/ReferencePicker";
-import { usesBase } from "@/src/contracts/ops-types";
 import type { Episode, Mode, Pack } from "@/src/contracts/ops-types";
 import { SidebarNav } from "@/components/primitives/SidebarNav";
 import { PromptBar } from "@/components/primitives/PromptBar";
@@ -52,6 +52,7 @@ export function IceCreamHarness() {
   const models = useModels();
   const workspace = useWorkspace(models.selection, upsert, refresh);
   const discovery = useDiscovery();
+  const batch = useBatch(models.selection, refresh);
   const [uploading, setUploading] = useState(false);
   const { mode, thread, running } = workspace;
   const working = workspace.working || uploading;
@@ -222,17 +223,18 @@ export function IceCreamHarness() {
     <button type="button" className="ops-button ops-secondary ops-mobile-toggle" onClick={() => setMobilePane(to)}>{icon}{label}</button>
   );
   const subject = thread.episode ?? pack ?? latestTurn?.hooks;
+  const warning = issue || brief?.warning;
   const prompt = (
-    <PromptBar controls={usesBase(thread.visualStyle) && <ReferencePicker
-      key={[workspace.key, subject?.workSlug, subject?.chapterSlug, subject?.characterSlug].join(":")}
-      subject={subject} ids={thread.referenceIds ?? []} layout={thread.layout ?? "notes"} disabled={running || working}
-      required={thread.visualStyle !== "free"} onSelect={workspace.chooseReferences} onLayout={workspace.chooseLayout} onBusy={setUploading}/>}
-      mode={mode} value={draft} episodes={episodes} episode={thread.episode} channel={thread.channel}
-      models={models} visualStyle={thread.visualStyle} busy={running} disabled={working} focusKey={focusKey}
-      onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }} onChannel={workspace.chooseChannel} onVisualStyle={workspace.chooseVisualStyle}
+    <PromptBar
+      mode={mode} value={draft} episodes={episodes} episode={thread.episode} subject={subject}
+      attachments={thread.referenceIds ?? []} episodesWarning={warning} episodesLoading={!brief && !issue}
+      channel={thread.channel} models={models}
+      busy={running} disabled={working} focusKey={focusKey}
+      onChange={setDraft} onEpisode={(episode) => { if (!running && !working) workspace.chooseEpisode(episode); }}
+      onAttachments={workspace.chooseReferences} onUploading={setUploading}
+      onChannel={workspace.chooseChannel}
       onSend={runPrompt} onStop={workspace.stop} onDetach={workspace.clearEpisode} />
   );
-  const warning = issue || brief?.warning;
   const warningBanner = warning && (
     <div className="ops-warning" role={issue ? "alert" : "status"}><WarningCircle width={16} height={16} /><span>{warning}</span>
       {issue && <button type="button" onClick={() => void refresh()}><RefreshDouble width={14} height={14} />重试</button>}</div>
@@ -245,8 +247,8 @@ export function IceCreamHarness() {
   );
   const studioBlank = (
     <div className="ops-chat-empty"><Sparks width={24} height={24} />
-      <h2>{pack ? "继续创作" : thread.episode ? `${thread.episode.workTitle} · 第 ${thread.episode.episode} 集` : "从一个剧情钩子开始"}</h2>
-      <p>{pack ? "告诉 Pi 你想怎么改图，或选中文案进行润色。" : thread.episode ? thread.episode.hook : "用 @ 选一集，从人物表情、构图或光影开始。"}</p>
+      <h2>{pack ? "继续创作" : thread.episode ? `${thread.episode.workTitle} · 第 ${thread.episode.episode} 集` : "描述你想要的海报"}</h2>
+      <p>{pack ? "告诉 Pi 你想怎么调整画面，或选中文案进行润色。" : thread.episode ? thread.episode.hook : "用自然语言描述画面，附上图片（支持粘贴或拖拽），即可生成海报与角色试聊。"}</p>
     </div>
   );
   const chatActions = { packs: packById, busy: running || working, onSave: workspace.saveChanges };
@@ -315,6 +317,8 @@ export function IceCreamHarness() {
               {mode === "morning" && (
                 <div className="ops-content-scroll" key={discoveryOpen ? discovery.id : "brief"}>{discoveryOpen ? taskSheet
                   : <MorningBrief brief={brief} packs={packs} modelLabel={currentModel} onEpisode={pickEpisode}
+                    batch={<BatchDesk channel={thread.channel} batch={batch} brief={brief} packs={packs} tasks={discovery.board?.tasks ?? []}
+                      models={models.selection} busy={working || running} save={workspace.saveChanges} open={openPack} openTask={openDiscovery}/>}
                     discovery={board} onGallery={() => navigate("gallery")} onInsights={() => navigate("insights")} />}</div>
               )}
               {mode === "studio" && <ChatThread key={workspace.key} turns={thread.turns} mode="studio" blank={studioBlank} onOpen={openPackById} {...chatActions} />}

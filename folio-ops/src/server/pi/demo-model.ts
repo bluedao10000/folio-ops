@@ -57,8 +57,11 @@ async function reply(turn: CampaignTurn, step: number): Promise<string | ToolCal
       const cowboy = workSlug === "cowboy-bebop-tv";
       const prior = source?.assets.find(asset => asset.slot === "slide_1_meme")?.promptUsed;
       const variation = !request.regenerate ? "" : prior?.includes("青蓝逆光") ? "金紫撞色，" : "青蓝逆光，";
-      const title = cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
-      const body = cowboy
+      const angle=request.layout==="magazine" ? 1 : request.layout==="subtitle" ? 2 : 0;
+      const title = angle===1 ? (cowboy?"酒吧出口藏着什么":"一支发簪泄露了什么") :
+        angle===2 ? (cowboy?"她为什么不看买家":"猫猫想摘下发簪的那一刻") : cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
+      const body = angle===1 ? (cowboy?"阿西莫夫盯着买家。卡特琳娜却在看出口，她发现了什么？":"陆孙才换过鱼脍，又问起发簪。这两件事之间藏着什么线索？") :
+        angle===2 ? (cowboy?"两人一起进门，却望向不同的地方。如果你是卡特琳娜，也会先看出口吗？":"猫猫惦记着卸下发饰，偏偏陆孙提到了发簪。要是你在场，会怎么接这句话？") : cowboy
         ? "卡特琳娜和阿西莫夫一起进了酒吧。他盯着买家，她先去找出口。等到散场，两个人还会一起走吗？"
         : "西都夜宴，陆孙刚替猫猫换过鱼脍，转眼又问起发簪。外使在这时提起北方的虫灾，席间谁先放下了筷子？";
       if (step === 0) return toolCall("folio_get_episode_hooks", { workSlug, chapterSlug });

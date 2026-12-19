@@ -68,6 +68,7 @@ function AgentReply({ turn, onOpen, ...actions }: ActionProps & { turn: Turn; on
                   {step.phase === "end" ? <Check width={13} height={13} /> : step.phase === "error" || turn.ended ? <WarningCircle width={13} height={13} /> : <span className="ops-spinner" />}
                 </span>
                 <span>{step.label}</span>
+                {step.phase === "error" && step.detail && <small className="ops-trace-error" role="status">{step.detail}</small>}
               </li>
             ))}
           </ul>

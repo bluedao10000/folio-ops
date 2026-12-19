@@ -8,8 +8,12 @@ import { sceneSlug } from "@/src/server/pi/validation";
 import { library } from "@/src/server/pi/references";
 
 const subject = z.strictObject({ workSlug: slug, characterSlug: sceneSlug, chapterSlug: slug });
-const upload = subject.extend({
-  kind: z.enum(["frame", "costume", "standard"]), label: text(64),
+const upload = z.strictObject({
+  workSlug: slug.optional(),
+  characterSlug: sceneSlug.optional(),
+  chapterSlug: slug.optional(),
+  kind: z.enum(["frame", "costume", "standard"]).optional(),
+  label: text(64).optional(),
   data: z.string().min(8).max(8 * 1024 * 1024),
 });
 
@@ -32,9 +36,18 @@ async function normalize(data: string) {
 
 export async function POST(request: Request) {
   try {
-    const { workSlug, characterSlug, chapterSlug, kind, label, data } = parseOps(upload, await readJson(request, 9 * 1024 * 1024));
+    const parsed = parseOps(upload, await readJson(request, 9 * 1024 * 1024));
+    const hasSubject = Boolean(parsed.workSlug || parsed.characterSlug || parsed.chapterSlug);
+    if (hasSubject && (!parsed.workSlug || !parsed.characterSlug || !parsed.chapterSlug)) {
+      throw new OpsError(400, "剧集参考图缺少完整的作品、章节或角色标识");
+    }
+    const workSlug = parsed.workSlug ?? "uploaded";
+    const characterSlug = parsed.characterSlug ?? "upload";
+    const chapterSlug = parsed.chapterSlug ?? "upload";
+    const kind = parsed.kind ?? "frame";
+    const label = parsed.label ?? "附带图片";
     const id = randomUUID();
-    await objects.put(id, await normalize(data));
+    await objects.put(id, await normalize(parsed.data));
     await pool.query(`INSERT INTO growth.visual_references(id,work_slug,character_slug,chapter_slug,kind,label)
       VALUES ($1,$2,$3,$4,$5,$6)`, [id, workSlug, characterSlug, chapterSlug, kind, label]);
     return Response.json({id, kind, label, chapterSlug}, {status:201});

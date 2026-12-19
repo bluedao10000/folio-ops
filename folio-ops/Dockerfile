@@ -28,6 +28,7 @@ COPY --from=build --chown=node:node /app/.next/static/ ./.next/static/
 COPY --from=build --chown=node:node /app/public/ ./public/
 COPY --from=build /app/.pi/skills/folio-campaign/SKILL.md ./.pi/skills/folio-campaign/SKILL.md
 
+COPY scripts/batch-loop.cjs scripts/start-batch.cjs ./
 USER node
 EXPOSE 3000
-CMD ["node", "server.js"]
+CMD ["node", "start-batch.cjs"]

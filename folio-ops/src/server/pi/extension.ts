@@ -54,10 +54,14 @@ function businessTool<K extends ToolName>(
     name, label: toolLabels[name], description,
     parameters: Type.Unsafe<ToolInputs[K]>(jsonSchema),
     async execute(_id, rawInput, signal) {
+      turn.clearToolFailure();
       try {
         turn.options.signal.throwIfAborted();
         const parsed = toolInputs[name].safeParse(rawInput);
         if (!parsed.success) {
+          if (name === "folio_get_episode_hooks") {
+            throw new OpsError("缺少有效的作品或章节标识，请先用 @ 选择剧集");
+          }
           if (name === "render_slide2_chat") {
             const fields = parsed.error.issues.map(issue => issue.path[0]);
             if (fields.includes("title")) throw new OpsError("标题须为一行且最多 20 字，请只修订标题并重试图 2");

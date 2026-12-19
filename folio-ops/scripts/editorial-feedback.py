@@ -112,7 +112,7 @@ def plan():
     best = max(rows, key=lambda r: (r["m"] or {}).get("turn2", 0))
     n = (best["m"] or {}).get("turn2", 0)
     note = (
-        "近七日互动样本不足，优先补图、核实剧情与巡检。"
+        "近七日互动样本不足，暂不推荐重点选题。"
         if n < 10
         else "重点选题 · "
         + best["title"]

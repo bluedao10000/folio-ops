@@ -23,7 +23,7 @@ export const httpUrl = text(8192).refine((value) => {
 });
 
 export const channels = z.enum(["xiaohongshu", "bilibili", "community", "tieba"]);
-const packStatus = z.enum(["DRAFT", "APPROVED", "PUBLISHED", "ARCHIVED"]);
+const packStatus = z.enum(["DRAFT", "RETURNED", "APPROVED", "PUBLISHED", "ARCHIVED"]);
 export const visualStyle = z.enum(visualStyles);
 export const mediaUrl = z.string()
   .regex(/^\/api\/media\/[^/]+$/)
@@ -45,7 +45,7 @@ const counter = z.number().int().min(0).max(2_147_483_647);
 const packChange = z.strictObject({
   packId: uuid,
   version: counter.min(1),
-  status: packStatus.exclude(["DRAFT"]),
+  status: packStatus.exclude(["DRAFT","RETURNED"]),
   externalPostUrl: httpUrl.optional(),
 }).refine((change) => (change.status === "PUBLISHED") === (change.externalPostUrl !== undefined));
 
@@ -55,7 +55,7 @@ export const packChangesRequest = z.strictObject({ changes: z.array(packChange).
 export function canUpdatePackStatus(current: PackStatus, next: PackChange["status"]): boolean {
   return current === "DRAFT"
     || (current === "APPROVED" && next === "PUBLISHED")
-    || (current !== "ARCHIVED" && next === "ARCHIVED");
+    || (current !== "ARCHIVED" && current !== "RETURNED" && next === "ARCHIVED");
 }
 
 export const metricsUpdate = z.strictObject({
