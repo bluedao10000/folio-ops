@@ -443,3 +443,36 @@ test("durable jobs deduplicate, fence claims, recover after restart and block pr
  await apply({action:"retry",id:child.id,models},"editor");
  assert.equal((await claim()).spec.reason,"补充线索");
 });
+
+test("newsroom decisions lock the full selection, reject stale or duplicate rows and log each action", async t => {
+  const {POST} = await import("../app/api/newsroom/route");
+  const previous = process.env.OPS_DISCOVERY_MODE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPS_DISCOVERY_MODE;
+    else process.env.OPS_DISCOVERY_MODE = previous;
+  });
+  process.env.OPS_DISCOVERY_MODE = "active";
+  const send = async (body: object, actor = "editor") => (await POST(new Request("http://localhost/api/newsroom", {
+    method: "POST", headers: {"x-folio-ops-email":actor}, body:JSON.stringify(body),
+  }))).status;
+  await db.pool.query(`insert into discovery.editions(work,chapter,episode,source,stage,copy)
+    values ('ops-test','one',1,'{}','decision',null), ('ops-test','two',2,'{}','decision','{}'),
+           ('ops-test','three',3,'{}','decision',null)`);
+  const items = ["one","two"].map(chapter=>({work:"ops-test",chapter,stage:"decision",version:1}));
+  const defer = {action:"defer",items};
+  assert.equal(await send(defer,""),403);
+  assert.equal(await send({action:"restore",items}),400);
+  assert.equal(await send({...defer,items:[items[0],items[0]]}),400);
+  assert.equal(await send({...defer,items:[items[0],{...items[1],version:2}]}),409);
+  const states = async () => (await db.pool.query("select stage from discovery.editions where work='ops-test' order by episode")).rows.map(r=>r.stage);
+  assert.deepEqual(await states(),["decision","decision","decision"]);
+  const codes = await Promise.all([send(defer),send({...defer,items:[...items].reverse()})]);
+  assert.deepEqual(codes.sort(),[200,409]);
+  assert.deepEqual(await states(),["deferred","deferred","decision"]);
+  const held = items.map(item=>({...item,version:2,stage:"deferred"}));
+  assert.equal(await send({...defer,items:held}),409);
+  assert.equal(await send({action:"retry",items:held}),200);
+  assert.equal(await send({action:"defer",...items[0],chapter:"three"}),200);
+  assert.deepEqual(await states(),["queued","art","deferred"]);
+  assert.equal((await db.pool.query("select * from discovery.edition_log where work='ops-test' and detail->>'actor'='editor'")).rowCount,5);
+});

@@ -316,13 +316,81 @@ async function exercise(page: Page) {
   await get("mode-morning").click();
   await capture("mobile");
   await page.unroute("**/api/models*");
+  const decisions: {action:string;items:{chapter:string}[]}[]=[];
+  await page.route("**/api/newsroom", route => {
+    if(route.request().method()==="POST"){
+      decisions.push(route.request().postDataJSON());
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.fulfill({json:{
+    policy:{paused:true,calls:0,daily_calls:20,images:0,daily_images:20}, history:[],
+    rows:Array.from({length:17},(_,i)=>({work:"demo",chapter:String(i),series:"测试",episode:i+1,
+      stage:i===0?"verified":"decision",issue:i<4?"editor:核对正文":"visual:检查配图",version:1,metrics:{}})),
+  }}); });
   await page.reload();
   await get("brief-episode").waitFor();
+  const editions = page.locator(".newsroom .edition-row");
+  await editions.first().waitFor();
+  assert.equal(await editions.count(),5);
+  await page.getByRole("button",{name:/再显示 10 集/}).click();
+  assert.equal(await editions.count(),15);
+  assert(await page.locator(".newsroom details").first().evaluate(el => el.clientHeight >= el.scrollHeight));
+  await page.getByLabel("内容筛选").selectOption("verified");
+  assert.equal(await editions.count(),1);
+  await page.getByLabel("内容筛选").selectOption("all");
+  assert.equal(await editions.count(),5);
+  const newsroom = page.locator(".newsroom");
+  await page.getByLabel("内容筛选").selectOption("issue:文稿审核");
+  assert.equal(await editions.count(),3);
+  await newsroom.getByText("全选可处理项",{exact:false}).click();
+  await newsroom.getByText("已选 3 集").waitFor();
+  await page.getByLabel("内容筛选").selectOption("all");
+  assert.equal(await newsroom.locator("input:checked").count(),0);
+  await newsroom.getByText("全选可处理项", {exact:false}).click();
+  await newsroom.getByRole("checkbox").first().uncheck();
+  await newsroom.locator("summary").first().evaluate(el=>el.scrollIntoView({block:"start"}));
+  await capture("newsroom-multi");
+  page.once("dialog", dialog=>dialog.accept());
+  await newsroom.getByText("批量暂缓").click();
+  await newsroom.getByText("已暂缓 15 集").waitFor();
+  assert.equal(decisions[0].action,"defer");
+  assert.equal(decisions[0].items.length,15);
+  assert(decisions[0].items.every(item=>!["0","1"].includes(item.chapter)));
+  await newsroom.getByText("全选可处理项",{exact:false}).click();
+  page.once("dialog",dialog=>dialog.accept());
+  await newsroom.getByText("批量重新制作").click();
+  await newsroom.getByText("16 集已加入制作队列").waitFor();
+  assert.equal(decisions[1].action,"retry");
+  await page.locator(".ops-content-scroll").first().evaluate(el=>el.scrollTop=0);
   const desk = page.getByRole("region", { name: "批量创作" });
   await desk.getByRole("button", {name:"演示归组"}).click();
   await desk.getByRole("button", {name:"只选推荐"}).click();
   const topics = desk.locator(".batch-topic input");
   assert(await topics.count() >= 2);
+  const actions = desk.locator(".batch-generate");
+  const scroll = page.locator(".ops-content-scroll").filter({has:desk});
+  await desk.getByRole("button",{name:"清空"}).click();
+  await topics.first().check();
+  for (const size of [{width:1440,height:760},{width:390,height:720}]) {
+    await page.setViewportSize(size);
+    await scroll.evaluate(el => { el.scrollTop = 0; });
+    assert.equal(await desk.locator(".batch-list").first().evaluate(el => el.clientHeight >= el.scrollHeight),true);
+    assert(await actions.getByText("已选 1 集").isVisible());
+    await capture("batch-selection-"+size.width);
+    assert(await actions.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const parent = el.closest(".ops-content-scroll")!;
+      return rect.bottom <= parent.getBoundingClientRect().bottom + 1 && rect.top > 0
+        && parent.scrollWidth <= parent.clientWidth && el.contains(document.elementFromPoint(rect.x+20,rect.y+20));
+    }));
+
+  }
+  await page.getByRole("button",{name:"展开创作输入框与模型设置"}).click();
+  assert(await get("prompt-input").isVisible());
+  await page.getByRole("button",{name:"收起输入框"}).click();
+  await topics.last().scrollIntoViewIfNeeded();
+  await topics.last().check();
+  await page.setViewportSize({width:390,height:844});
   for(let i=1;i<await topics.count();i++) await topics.nth(i).uncheck();
   const batchBefore = (await readBrief()).packs;
   await desk.getByRole("button", {name:"生成 2 版草稿"}).click();

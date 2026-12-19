@@ -818,7 +818,7 @@ body {
 .newsroom h2{font-size:19px}.newsroom p{margin:9px 0;font-size:14px}.newsroom small{font-size:13px;color:#76bffc}
 .newsroom summary,.newsroom button,.newsroom select{cursor:pointer;padding:8px 0}
 .newsroom select,.newsroom button{border-radius:9px;background:#6599ee22;color:inherit;padding:7px 14px;margin:8px 8px 0 0}
-.newsroom details{max-height:420px;overflow:auto}.edition-row{border-top:1px solid #859ccc42;padding:12px 0;font-size:14px}
+.edition-row{border-top:1px solid #859ccc42;padding:12px 0;font-size:14px}
 
 .batch-desk {margin:20px 0; padding:16px; background:var(--inset); border:1px solid var(--line); border-radius:var(--ops-radius); font-size:14px; overflow-wrap:anywhere}
 .batch-desk h2,.batch-desk h3 {margin:0 0 10px; font-size:16px}
@@ -833,9 +833,28 @@ body {
 .batch-desk label {display:flex;align-items:center;gap:8px;min-height:40px;cursor:pointer}
 .batch-desk input {width:17px;height:17px;flex:none;accent-color:var(--ops-accent-solid)}
 .batch-desk summary {cursor:pointer;color:var(--ops-muted);line-height:2.2;font-size:13px}
-.batch-scroll {max-height:360px;overflow:auto;overscroll-behavior:contain}
+/* Keep the brief as the sole scroll container, including expanded sources. */
+.batch-generate { padding: 10px 0; }
+.batch-generate[data-selected=true] {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-inline: -10px;
+  padding-inline: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 -5px 18px rgb(0 0 0 / 8%);
+}
+.batch-generate strong { margin-right: auto; font-variant-numeric: tabular-nums; }
+.batch-list :is(label, input, summary, a) { scroll-margin-bottom: 130px; }
+.batch-prompt-toggle { display: block; margin: auto; min-height: 44px; color: var(--ink-2); font-size: 13px; }
+@media (max-width: 560px) {
+  .batch-generate select { padding-inline: 5px; }
+  .batch-generate .batch-primary { width: 100%; }
+}
 .batch-desk section {border-top:1px solid var(--line);padding:10px 0}
-.batch-scroll section>label {font-weight:650}
+.batch-list section>label {font-weight:650}
 .batch-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px}
 .batch-grid article {min-width:0;padding:10px;background:var(--ops-page);border-radius:12px;border:1px solid var(--line)}
 .batch-images {display:flex;gap:4px;margin:6px 0 12px}
@@ -845,3 +864,30 @@ body {
 .batch-desk dialog::backdrop {background:#000a}
 .batch-desk dialog img {display:block;max-height:78dvh;max-width:88vw;margin-top:6px}
 @media(max-width:730px){.batch-desk {padding:10px}.batch-desk :is(button,label,select,summary){min-height:44px}}
+.edition-bulk {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  background: var(--ops-page);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.edition-bulk button { margin: 0; min-height: 44px; padding-inline: 9px; }
+.edition-bulk strong { margin-right: auto; }
+.edition-bulk small { flex-basis: 100%; }
+.newsroom button:disabled { opacity: .55; cursor: default; }
+.edition-row input { width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; accent-color: var(--ops-accent-solid); }
+.edition-row :is(input,button) { scroll-margin-top: 155px; }
+@media(max-width:730px){
+  .newsroom { padding: 12px; }
+  .edition-bulk { display: grid; grid-template-columns: 1fr 1fr; }
+  .edition-bulk small { grid-column: 1/-1; }
+  .edition-bulk button { padding-inline: 3px; }
+}
+.edition-row label:has(input) { display: flex; align-items: center; min-height: 44px; cursor: pointer; }
+.edition-row input { flex: none; }

@@ -224,6 +224,10 @@ export function IceCreamHarness() {
   );
   const subject = thread.episode ?? pack ?? latestTurn?.hooks;
   const warning = issue || brief?.warning;
+  const selectingTopics = mode === "morning" && batch.tab === "topics" && batch.selected.length > 0 && !discoveryOpen;
+  const [showPrompt, setShowPrompt] = useState(false);
+  useEffect(() => { if (!selectingTopics) setShowPrompt(false); }, [selectingTopics]);
+  const compact = selectingTopics && !working && !running && !draft && !thread.referenceIds?.length;
   const prompt = (
     <PromptBar
       mode={mode} value={draft} episodes={episodes} episode={thread.episode} subject={subject}
@@ -317,7 +321,7 @@ export function IceCreamHarness() {
               {mode === "morning" && (
                 <div className="ops-content-scroll" key={discoveryOpen ? discovery.id : "brief"}>{discoveryOpen ? taskSheet
                   : <MorningBrief brief={brief} packs={packs} modelLabel={currentModel} onEpisode={pickEpisode}
-                    batch={<BatchDesk channel={thread.channel} batch={batch} brief={brief} packs={packs} tasks={discovery.board?.tasks ?? []}
+                    batch={<BatchDesk channel={thread.channel} onChannel={workspace.chooseChannel} batch={batch} brief={brief} packs={packs} tasks={discovery.board?.tasks ?? []}
                       models={models.selection} busy={working || running} save={workspace.saveChanges} open={openPack} openTask={openDiscovery}/>}
                     discovery={board} onGallery={() => navigate("gallery")} onInsights={() => navigate("insights")} />}</div>
               )}
@@ -330,7 +334,11 @@ export function IceCreamHarness() {
                   {thread.turns.some((turn) => turn.mode === "insights") && <ChatThread key={workspace.key} turns={thread.turns} mode="insights" onOpen={openPackById} {...chatActions} />}
                 </div>
               )}
-              {!discoveryOpen && <div className="ops-composer">{prompt}</div>}
+              {!discoveryOpen && <div className="ops-composer">
+                {compact && <button className="batch-prompt-toggle" aria-expanded={showPrompt}
+                  onClick={() => setShowPrompt(!showPrompt)}>{showPrompt ? "收起输入框" : "展开创作输入框与模型设置"}</button>}
+                <div hidden={compact && !showPrompt}>{prompt}</div>
+              </div>}
             </section>
             {mode === "studio" && (
               <aside className="ops-window ops-panel ops-companion-pane ops-studio" data-testid="studio-pane">

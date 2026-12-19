@@ -20,6 +20,7 @@ import type { useBatch } from "./useBatch";
 type Props = {
   batch: ReturnType<typeof useBatch>;
   channel: Channel;
+  onChannel: (channel: Channel) => void;
   brief?: Brief;
   packs: Pack[];
   tasks: Task[];
@@ -76,7 +77,16 @@ function Source({ task, episode, material }: { task?: Task; episode?: Episode; m
   );
 }
 
-export function BatchDesk({ batch: b, channel, brief, packs, tasks, models, busy, save, open, openTask }: Props) {
+export function BatchDesk({ batch: b, channel, onChannel, brief, packs, tasks, models, busy, save, open, openTask }: Props) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousTab = useRef(b.tab);
+  useEffect(() => {
+    if (previousTab.current !== b.tab && heading.current && heading.current.getBoundingClientRect().top < 0) {
+      heading.current.scrollIntoView({ block: "start" });
+      heading.current.focus({ preventScroll: true });
+    }
+    previousTab.current = b.tab;
+  }, [b.tab]);
   const [versions, setVersions] = useState(2);
   const [planning, setPlanning] = useState(false);
   const [checked, check] = useState<string[]>([]);
@@ -329,7 +339,7 @@ export function BatchDesk({ batch: b, channel, brief, packs, tasks, models, busy
   const totalIssues = issues.length + b.failures.length;
   return (
     <section className="batch-desk" aria-label="批量创作">
-      <h2>批量创作</h2>
+      <h2 ref={heading} tabIndex={-1}>批量创作</h2>
       <div className="batch-actions">
         {(
           [
@@ -424,7 +434,7 @@ export function BatchDesk({ batch: b, channel, brief, packs, tasks, models, busy
               清空
             </button>
           </div>
-          <div className="batch-scroll">
+          <div className="batch-list">
             {groups.map((g) => (
               <section key={g.keys[0]}>
                 <GroupCheck
@@ -457,7 +467,12 @@ export function BatchDesk({ batch: b, channel, brief, packs, tasks, models, busy
             ))}
           </div>
           {!episodes.size && <p>{brief ? "暂无可制作的分集。" : "正在读取选题…"}</p>}
-          <div className="batch-actions">
+          <div className="batch-actions batch-generate" data-selected={pick.length > 0}>
+            <strong aria-live="polite">已选 {pick.length} 集</strong>
+            <select aria-label="批量创作渠道" value={channel} disabled={blocked}
+              onChange={(event) => onChannel(event.target.value as Channel)}>
+              {Object.entries(channelLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
             <select
               aria-label="每个选题版本数"
               value={versions}
@@ -493,7 +508,7 @@ export function BatchDesk({ batch: b, channel, brief, packs, tasks, models, busy
           {!!todo.length && (
             <details>
               <summary>待补资料或确认上线 · {todo.length}</summary>
-              <div className="batch-scroll">
+              <div className="batch-list">
                 {todo.map((t) => (
                   <button key={t.id} onClick={() => openTask(t.id)}>
                     {taskTitle(t)} · {b.resolved[taskKey(t)]?.error || t.reason || "查看待办"}
