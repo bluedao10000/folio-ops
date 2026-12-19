@@ -109,4 +109,11 @@ test("the container store round-trips packs, metrics and leases through the bind
   await assert.rejects(() => remoteStore.finishSession(sessionId, firstLease.lease), status(409));
   assert.equal(await remoteStore.finishSession(sessionId, resumed.lease), undefined);
   assert.equal((await remoteStore.acquireSession(sessionId, true)).entries, sessionEntries);
+
+  await assert.rejects(() => remoteStore.remove(id, 1), status(409));
+  const removed = await remoteStore.remove(id, 2);
+  assert.equal(removed.id, id);
+  assert.equal(removed.objectIds.length, 2);
+  assert.equal(await remoteStore.get(id), null);
+  await assert.rejects(() => remoteStore.remove(id, 2), status(404));
 });

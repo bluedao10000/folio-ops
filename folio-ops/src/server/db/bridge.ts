@@ -54,6 +54,7 @@ export const remoteStore: OpsStore = {
   get: (id) => call("get", id),
   saveDraft: (pack) => call("saveDraft", pack),
   update: (changes) => call("update", changes),
+  remove: (packId, version) => call("remove", packId, version),
   async metrics(rows, ignoreStale) {
     await (ignoreStale === undefined ? call("metrics", rows) : call("metrics", rows, ignoreStale));
   },

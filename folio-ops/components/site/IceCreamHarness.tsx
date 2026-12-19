@@ -48,9 +48,9 @@ function mentionedEpisode(text: string, episodes: Episode[]) {
 
 export function IceCreamHarness() {
   const preferences = usePreferences();
-  const { brief, packs, issue, refresh, upsert } = useBrief();
+  const { brief, packs, issue, refresh, upsert, remove } = useBrief();
   const models = useModels();
-  const workspace = useWorkspace(models.selection, upsert, refresh);
+  const workspace = useWorkspace(models.selection, upsert, remove, refresh);
   const discovery = useDiscovery();
   const batch = useBatch(models.selection, refresh);
   const [uploading, setUploading] = useState(false);
@@ -276,8 +276,17 @@ export function IceCreamHarness() {
 
   return (
     <main className="ops-shell" data-testid="ops-shell">
-      <SidebarNav mode={mode} packs={packs} activePackId={pack?.id} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)}
-        onNavigate={navigate} onNew={newThread} onOpen={openPack} />
+      <SidebarNav mode={mode} packs={packs} activePackId={pack?.id} collapsed={collapsed} busy={running || working}
+        onToggle={() => setCollapsed((value) => !value)} onNavigate={navigate} onNew={newThread} onOpen={openPack}
+        onArchive={async (selected) => {
+          await workspace.saveChanges([{ packId: selected.id, version: selected.version, status: "ARCHIVED" }]);
+        }}
+        onDelete={async (selected) => {
+          const result = await workspace.deletePack(selected);
+          setGalleryPackId((current) => current === selected.id ? undefined : current);
+          setSnapshotId((current) => current === selected.id ? undefined : current);
+          return result;
+        }} />
       {!collapsed && <button type="button" className="ops-rail-backdrop" aria-label="收起侧栏" onClick={() => setCollapsed(true)} />}
       <div className="ops-stage" data-mode={mode} data-mobile-pane={mobilePane} data-split={mode === "studio" || mode === "gallery" || Boolean(mode === "insights" && snapshot)}>
         {mode === "gallery" ? (

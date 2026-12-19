@@ -2,7 +2,8 @@ import { z } from "zod";
 import { copyProse } from "../copy";
 import { providers, type Asset, type Pack, type PackChange, type PackFilters } from "../../contracts/ops-types";
 import { inTransaction, pool, requireDatabase, type Database } from "./postgres";
-import { canUpdatePackStatus, channels, httpUrl, mediaUrl, OpsError, packChangesRequest, packFilters, parseOps, slug, text, uuid, visualStyle } from "./validation";
+import { mediaObjectId } from "./objects";
+import { canUpdatePackStatus, channels, httpUrl, mediaUrl, OpsError, packChangesRequest, packDeleteRequest, packFilters, parseOps, slug, text, uuid, visualStyle } from "./validation";
 
 type AssetRow = {
   id: string;
@@ -257,5 +258,65 @@ export async function updatePacks(input: PackChange[]): Promise<Pack[]> {
       `, [publishedIds, published.map((change) => change.externalPostUrl)]);
     }
     return listPacks({ packIds: ids }, client);
+  });
+}
+
+export async function deletePack(packId: string, version: number): Promise<{ id: string; objectIds: string[] }> {
+  const target = parseOps(packDeleteRequest, { packId, version });
+  return inTransaction(async (client) => {
+    const locked = await client.query<Pick<PackRow, "id" | "version">>(`
+      SELECT id, version FROM growth.packs WHERE id = $1 FOR UPDATE
+    `, [target.packId]);
+    const pack = locked.rows[0];
+    if (!pack) throw new OpsError(404, "指定图文包不存在");
+    if (pack.version !== target.version) throw new OpsError(409, "记录已变更，请刷新后重试");
+    const activeJobs = await client.query(`
+      SELECT id FROM batch.jobs
+      WHERE (id = $1 OR source_id = $1) AND state IN ('queued', 'running', 'checking')
+      FOR UPDATE
+    `, [target.packId]);
+    if (activeJobs.rowCount) throw new OpsError(409, "图文包仍有进行中的批量任务，暂不能删除");
+
+    const assets = await client.query<{ media_url: string; slot: Asset["slot"] }>(`
+      SELECT media_url, slot FROM growth.assets
+      WHERE pack_id = $1 AND media_url IS NOT NULL
+    `, [target.packId]);
+    const assetObjectIds = assets.rows.map((row) => mediaObjectId(row.media_url));
+    const coverIds = assets.rows
+      .filter((row) => row.slot === "slide_1_meme")
+      .map((row) => mediaObjectId(row.media_url));
+
+    const baseIds = coverIds.length ? (await client.query<{ base_id: string }>(`
+      DELETE FROM growth.poster_bases AS pb
+      WHERE pb.cover_id = ANY($1::uuid[])
+        AND NOT EXISTS (
+          SELECT 1 FROM growth.assets AS a
+          WHERE a.pack_id <> $2
+            AND lower(a.media_url) = '/api/media/' || pb.cover_id::text
+        )
+      RETURNING pb.base_id::text AS base_id
+    `, [coverIds, target.packId])).rows.map((row) => row.base_id) : [];
+
+    await client.query("DELETE FROM batch.returns WHERE pack_id = $1", [target.packId]);
+    await client.query("UPDATE batch.jobs SET source_id = NULL WHERE source_id = $1", [target.packId]);
+    await client.query("DELETE FROM growth.packs WHERE id = $1", [target.packId]);
+
+    const candidates = [...new Set([...assetObjectIds, ...baseIds])];
+    const objectIds = candidates.length ? (await client.query<{ id: string }>(`
+      SELECT candidate::text AS id
+      FROM unnest($1::uuid[]) AS candidate
+      WHERE NOT EXISTS (
+        SELECT 1 FROM growth.assets WHERE lower(media_url) = '/api/media/' || candidate::text
+      ) AND NOT EXISTS (
+        SELECT 1 FROM growth.poster_bases WHERE base_id = candidate OR cover_id = candidate OR candidate = ANY(reference_ids)
+      ) AND NOT EXISTS (
+        SELECT 1 FROM growth.visual_references WHERE id = candidate
+      ) AND NOT EXISTS (
+        SELECT 1 FROM discovery.lookbook WHERE object_id = candidate
+      )
+      ORDER BY id
+    `, [candidates])).rows.map((row) => row.id) : [];
+
+    return { id: target.packId, objectIds };
   });
 }

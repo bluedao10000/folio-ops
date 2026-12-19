@@ -14,6 +14,7 @@ const storeArgs = {
   get: z.tuple([z.string()]),
   saveDraft: z.tuple([record]),
   update: z.tuple([z.array(record)]),
+  remove: z.tuple([z.string(), z.number().int().min(1)]),
   metrics: z.union([z.tuple([z.array(record)]), z.tuple([z.array(record), z.boolean()])]),
   acquireSession: z.tuple([z.string(), z.boolean()]),
   finishSession: z.union([

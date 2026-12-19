@@ -51,10 +51,15 @@ test("local files are available only in demo mode with no R2 configuration", asy
   await assert.rejects(() => objects.put(id, changed), status(409));
   await assert.rejects(() => objects.get(randomUUID()), status(404));
   assert.deepEqual(await readdir(join(root, "objects")), [`${id}.png`]);
+  await objects.remove(id);
+  await objects.remove(id);
+  assert.deepEqual(await readdir(join(root, "objects")), []);
+  await objects.put(id, png);
 
   process.env.R2_ACCOUNT_ID = account;
   await assert.rejects(() => objects.get(id), status(503));
   await assert.rejects(() => objects.put(id, png), status(503));
+  await assert.rejects(() => objects.remove(id), status(503));
   process.env.R2_ACCOUNT_ID = "";
   process.env.OPS_DEMO = "0";
   await assert.rejects(() => objects.get(id), status(503));
@@ -87,6 +92,11 @@ test("the R2 adapter signs private PNG requests and preserves object immutabilit
         headers: { "content-type": "image/png", "content-length": String(uploaded.length) },
       }) : new Response(null, { status: 404 });
     }
+    if (request.method === "DELETE") {
+      const existed = Boolean(uploaded);
+      uploaded = undefined;
+      return new Response(null, { status: existed ? 204 : 404 });
+    }
     assert.equal(request.method, "GET");
     return uploaded ? new Response(uploaded) : new Response(null, { status: 404 });
   });
@@ -108,9 +118,13 @@ test("the R2 adapter signs private PNG requests and preserves object immutabilit
 
   const requestCount = fetch.mock.callCount();
   await assert.rejects(() => objects.get("../private"), status(400));
+  await assert.rejects(() => objects.remove("../private"), status(400));
   await assert.rejects(() => objects.put(id, Buffer.from("not a PNG")), status(400));
   await assert.rejects(() => objects.put(id, Buffer.alloc(22 * 1024 * 1024 + 1)), status(400));
   assert.equal(fetch.mock.callCount(), requestCount);
+  await objects.remove(id);
+  await objects.remove(id);
+  await assert.rejects(() => objects.get(id), status(404));
 });
 
 test("R2 errors and invalid stored PNGs fail closed", async (t) => {
@@ -120,6 +134,7 @@ test("R2 errors and invalid stored PNGs fail closed", async (t) => {
   t.mock.method(globalThis, "fetch", async () => response());
   await assert.rejects(() => objects.get(id), { message: "图片存储暂不可用", status: 503 });
   await assert.rejects(() => objects.put(id, png), { message: "图片存储暂不可用", status: 503 });
+  await assert.rejects(() => objects.remove(id), { message: "图片存储暂不可用", status: 503 });
   response = () => new Response(null, { headers: { "content-type": "image/png", "content-length": String(22 * 1024 * 1024 + 1) } });
   await assert.rejects(() => checkStoredImage(id), status(503));
   response = () => new Response("not a PNG");

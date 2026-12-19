@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Artifact, Brief, Channel, ChatRequest, Episode, Hooks, Mode, OpsEvent, Pack, PackChange, Provider, VisualStyle } from "@/src/contracts/ops-types";
-import { briefSchema, eventSchema, packUpdatesSchema, promptMode } from "./ops-data";
+import { briefSchema, eventSchema, packDeleteResponseSchema, packUpdatesSchema, promptMode } from "./ops-data";
 
 async function errorMessage(response: Response, fallback: string) {
   try {
@@ -63,6 +63,13 @@ export function useBrief() {
     setPacks((old) => mergePacks(old, updates));
   }, []);
 
+  const remove = useCallback((id: string) => {
+    const request = pending.current;
+    pending.current = null;
+    request?.abort();
+    setPacks((old) => old.filter((pack) => pack.id !== id));
+  }, []);
+
   useEffect(() => {
     void refresh();
     const onVisible = () => {
@@ -77,7 +84,7 @@ export function useBrief() {
     };
   }, [refresh]);
 
-  return { brief, packs, issue, refresh, upsert };
+  return { brief, packs, issue, refresh, upsert, remove };
 }
 
 type ToolEvent = Extract<OpsEvent, { type: "tool" }>;
@@ -165,7 +172,12 @@ export async function readChat(response: Response, emit: (event: OpsEvent) => vo
   }
 }
 
-export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack[]) => void, refresh: () => Promise<void>) {
+export function useWorkspace(
+  models: ChatRequest["models"],
+  upsert: (packs: Pack[]) => void,
+  remove: (id: string) => void,
+  refresh: () => Promise<void>,
+) {
   const [threads, setThreads] = useState<Record<string, Thread>>(() => ({ initial: freshThread() }));
   const [key, setKey] = useState("initial");
   const [mode, setMode] = useState<Mode>("morning");
@@ -367,9 +379,65 @@ export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack
       if (!response.ok) throw new Error(await errorMessage(response, "无法保存图文包"));
       const result = packUpdatesSchema.parse(await response.json());
       upsert(result.packs);
+      const archivedIds = new Set(result.packs.filter((item) => item.status === "ARCHIVED").map((item) => item.id));
+      if (archivedIds.size) {
+        setThreads((old) => {
+          let changed = false;
+          const next = Object.fromEntries(Object.entries(old).map(([id, value]) => {
+            if (!value.packId || !archivedIds.has(value.packId)) return [id, value];
+            changed = true;
+            return [id, { ...value, packId: undefined }];
+          }));
+          return changed ? next : old;
+        });
+      }
       return true;
     } catch (error) {
       throw new Error(error instanceof Error && error.name !== "ZodError" ? error.message : "无法保存图文包");
+    } finally {
+      if (action.current === request) {
+        action.current = null;
+        setWorking(false);
+        void refresh();
+      }
+    }
+  }
+
+  async function deletePack(pack: Pack): Promise<{ deleted: string; failedObjectIds: string[] }> {
+    if (action.current || run.current) throw new Error("请等待当前操作完成后再删除");
+    const request = new AbortController();
+    action.current = request;
+    setWorking(true);
+    try {
+      const response = await fetch("/api/packs", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        signal: request.signal,
+        body: JSON.stringify({ packId: pack.id, version: pack.version }),
+      });
+      if (!response.ok) throw new Error(await errorMessage(response, "无法删除图文包"));
+      const result = packDeleteResponseSchema.parse(await response.json());
+      remove(result.deleted);
+      setThreads((old) => {
+        let changed = false;
+        const next = Object.fromEntries(Object.entries(old).map(([id, value]) => {
+          const dropPack = value.packId === result.deleted;
+          const dropRecord = value.records?.packs.some((item) => item.id === result.deleted);
+          const dropInsight = value.insights?.packs.some((item) => item.id === result.deleted);
+          if (!dropPack && !dropRecord && !dropInsight) return [id, value];
+          changed = true;
+          return [id, {
+            ...value,
+            packId: dropPack ? undefined : value.packId,
+            records: dropRecord && value.records ? { ...value.records, packs: value.records.packs.filter((item) => item.id !== result.deleted) } : value.records,
+            insights: dropInsight && value.insights ? { ...value.insights, packs: value.insights.packs.filter((item) => item.id !== result.deleted) } : value.insights,
+          }];
+        }));
+        return changed ? next : old;
+      });
+      return result;
+    } catch (error) {
+      throw new Error(error instanceof Error && error.name !== "ZodError" ? error.message : "无法删除图文包");
     } finally {
       if (action.current === request) {
         action.current = null;
@@ -392,6 +460,6 @@ export function useWorkspace(models: ChatRequest["models"], upsert: (packs: Pack
     chooseReferences: (referenceIds: string[]) => change(key, value => ({ ...value, referenceIds })),
     chooseLayout: (layout: ChatRequest["layout"]) => change(key, value => ({ ...value, layout })),
     thread, key, mode, running, working, send, stop, navigate, newThread, openPack,
-    chooseEpisode, clearEpisode, chooseChannel, chooseVisualStyle, clearRecords, clearInsights, saveChanges,
+    chooseEpisode, clearEpisode, chooseChannel, chooseVisualStyle, clearRecords, clearInsights, saveChanges, deletePack,
   };
 }

@@ -2,7 +2,7 @@ import type { OpsStore } from "../../contracts/ops-types";
 import { remoteStore } from "./bridge";
 import { readJson } from "./http";
 import { localStore } from "./local-store";
-import { checkStoredImage, mediaObjectId, objects } from "./objects";
+import { assertObjectStoreConfigured, checkStoredImage, mediaObjectId, objects } from "./objects";
 import { parseDraft } from "./packs";
 import { httpUrl, metricsRequest, OpsError, parseOps } from "./validation";
 
@@ -20,6 +20,17 @@ export const store: OpsStore = {
     return persistence.saveDraft(pack);
   },
 };
+
+export async function deletePackWithObjects(packId: string, version: number): Promise<{ id: string; failedObjectIds: string[] }> {
+  assertObjectStoreConfigured();
+  const removed = await store.remove(packId, version);
+  const results = await Promise.allSettled(removed.objectIds.map((id) => objects.remove(id)));
+  const failedObjectIds = removed.objectIds.filter((_, index) => results[index].status === "rejected");
+  if (failedObjectIds.length) {
+    console.warn("[folio-ops] R2 DELETE failed after pack deletion", { packId: removed.id, failedObjectIds });
+  }
+  return { id: removed.id, failedObjectIds };
+}
 
 export async function syncPlayerMetrics(): Promise<void> {
   const address = process.env.PLAYER_METRICS_URL;

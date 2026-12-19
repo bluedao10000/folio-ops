@@ -59,6 +59,7 @@ export const briefSchema = z.object({
   models: z.record(z.enum(providers), string), imageModels: z.record(z.enum(providers), string),
 }) satisfies z.ZodType<Brief>;
 export const packUpdatesSchema = z.object({ packs: z.array(pack) });
+export const packDeleteResponseSchema = z.object({ deleted: z.string(), failedObjectIds: z.array(z.string()).default([]) });
 
 export const modeLabels: Record<Mode, string> = {
   morning: "清晨简报", studio: "视觉创作室", gallery: "视觉画廊", insights: "试聊复盘",

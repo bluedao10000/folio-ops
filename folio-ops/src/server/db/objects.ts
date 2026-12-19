@@ -117,6 +117,14 @@ async function writeR2(r2: R2Config, id: string, bytes: Buffer<ArrayBuffer>): Pr
   }
 }
 
+async function removeR2(r2: R2Config, id: string): Promise<void> {
+  const response = await requestR2(r2, id, { method: "DELETE" });
+  await response.body?.cancel().catch(() => {});
+  if (response.ok || response.status === 404) return;
+  console.warn("[folio-ops] R2 DELETE rejected", { status: response.status, objectId: id });
+  throw unavailable();
+}
+
 async function readLocal(id: string): Promise<Buffer> {
   try {
     const bytes = await readFile(path.join(directory(), `${id}.png`));
@@ -175,6 +183,10 @@ export async function checkStoredImage(id: string, expectedBytes?: number): Prom
   }
 }
 
+export function assertObjectStoreConfigured(): void {
+  configuredR2();
+}
+
 export const objects: ObjectStore = {
   async put(id, png) {
     const objectId = parseOps(uuid, id);
@@ -191,5 +203,12 @@ export const objects: ObjectStore = {
     const objectId = parseOps(uuid, id);
     const r2 = configuredR2();
     return r2 ? readR2(r2, objectId) : readLocal(objectId);
+  },
+
+  async remove(id) {
+    const objectId = parseOps(uuid, id);
+    const r2 = configuredR2();
+    if (r2) await removeR2(r2, objectId);
+    else await rm(path.join(directory(), `${objectId}.png`), { force: true });
   },
 };

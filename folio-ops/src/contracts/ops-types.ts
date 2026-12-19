@@ -90,12 +90,14 @@ export interface MetricsUpdate extends Funnel {utmContent:string; syncedAt:strin
 export interface ObjectStore {
   put(id:string, png:Uint8Array):Promise<string>;
   get(id:string):Promise<Uint8Array>;
+  remove(id:string):Promise<void>;
 }
 export interface OpsStore {
   list(filters?:PackFilters):Promise<Pack[]>;
   get(id:string):Promise<Pack | null>;
   saveDraft(pack:Pack):Promise<Pack>;
   update(changes:PackChange[]):Promise<Pack[]>;
+  remove(packId:string, version:number):Promise<{id:string; objectIds:string[]}>;
   metrics(rows:MetricsUpdate[], ignoreStale?:boolean):Promise<void>;
   acquireSession(sessionId:string, resume:boolean):Promise<{entries:string; lease:string}>;
   finishSession(sessionId:string, lease:string, entries?:string):Promise<void>;

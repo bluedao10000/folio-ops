@@ -52,6 +52,11 @@ const packChange = z.strictObject({
 export const packChangesRequest = z.strictObject({ changes: z.array(packChange).min(1).max(500) })
   .refine(({ changes }) => new Set(changes.map((change) => change.packId)).size === changes.length);
 
+export const packDeleteRequest = z.strictObject({
+  packId: uuid,
+  version: counter.min(1),
+});
+
 export function canUpdatePackStatus(current: PackStatus, next: PackChange["status"]): boolean {
   return current === "DRAFT"
     || (current === "APPROVED" && next === "PUBLISHED")

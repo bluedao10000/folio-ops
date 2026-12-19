@@ -476,3 +476,91 @@ test("newsroom decisions lock the full selection, reject stale or duplicate rows
   assert.deepEqual(await states(),["queued","art","deferred"]);
   assert.equal((await db.pool.query("select * from discovery.edition_log where work='ops-test' and detail->>'actor'='editor'")).rowCount,5);
 });
+
+test("deletes packs, dependent records, poster bases and exclusive images while sparing shared objects and active jobs", async (context) => {
+  const { DELETE } = await import("../app/api/packs/route");
+  const remove = (body: object) => DELETE(new Request("http://localhost/api/packs", {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+
+  const target = await save("delete-target");
+  const other = await save("delete-other");
+  const targetCover = target.assets.find((asset) => asset.slot === "slide_1_meme")!;
+  const targetSlide2 = target.assets.find((asset) => asset.slot === "slide_2_chat")!;
+  const exclusiveBase = randomUUID();
+  const sharedBase = randomUUID();
+  await db.objects.put(exclusiveBase, png);
+  await db.objects.put(sharedBase, png);
+
+  const otherCover = other.assets.find((asset) => asset.slot === "slide_1_meme")!;
+  await db.pool.query(
+    "INSERT INTO growth.poster_bases(cover_id, base_id, reference_ids, layout) VALUES ($1, $2, $3, 'notes'), ($4, $5, $6, 'notes')",
+    [targetCover.id, exclusiveBase, [], otherCover.id, sharedBase, []],
+  );
+  await db.pool.query(
+    "INSERT INTO growth.visual_references(id, work_slug, character_slug, chapter_slug, kind, label) VALUES ($1, 'delete-target', 'maomao', 'episode-11', 'frame', 'ref')",
+    [targetSlide2.id],
+  );
+  await db.pool.query(
+    "INSERT INTO discovery.lookbook(work, digest, object_id, description) VALUES ('delete-target', 'digest-1', $1, 'shared')",
+    [sharedBase],
+  );
+  await db.pool.query(
+    "INSERT INTO batch.returns(pack_id, reason, reviewer) VALUES ($1, '重做', 'editor')",
+    [target.id],
+  );
+  const jobId = randomUUID();
+  await db.pool.query(
+    "INSERT INTO batch.jobs(id, batch_id, ordinal, spec, source_id, rework, state) VALUES ($1, $2, 0, '{}', $3, true, 'running')",
+    [jobId, randomUUID(), target.id],
+  );
+  context.after(async () => {
+    await db.pool.query("DELETE FROM growth.poster_bases WHERE cover_id = ANY($1::uuid[])", [[targetCover.id, otherCover.id]]);
+    await db.pool.query("DELETE FROM growth.visual_references WHERE id = $1", [targetSlide2.id]);
+    await db.pool.query("DELETE FROM discovery.lookbook WHERE work = 'delete-target' AND digest = 'digest-1'");
+  });
+
+  // Fails closed on missing, stale version, and active rework job
+  assert.equal((await remove({ packId: randomUUID(), version: 1 })).status, 404);
+  assert.equal((await remove({ packId: target.id, version: 2 })).status, 409);
+  assert.equal((await remove({ packId: target.id, version: 1 })).status, 409);
+
+  // Mark rework job cancelled so deletion may proceed and null source_id
+  await db.pool.query("UPDATE batch.jobs SET state = 'cancelled' WHERE id = $1", [jobId]);
+  const res = await remove({ packId: target.id, version: 1 });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { deleted: target.id, failedObjectIds: [] });
+
+  assert.equal(await db.store.get(target.id), null);
+  assert.equal((await db.pool.query("SELECT 1 FROM batch.returns WHERE pack_id = $1", [target.id])).rowCount, 0);
+  assert.equal((await db.pool.query("SELECT source_id FROM batch.jobs WHERE id = $1", [jobId])).rows[0].source_id, null);
+  assert.equal((await db.pool.query("SELECT 1 FROM growth.poster_bases WHERE cover_id = $1", [targetCover.id])).rowCount, 0);
+  await assert.rejects(() => db.objects.get(targetCover.id), hasStatus(404));
+  await assert.rejects(() => db.objects.get(exclusiveBase), hasStatus(404));
+  // Referenced by visual_references and lookbook -> must NOT be deleted
+  assert.deepEqual(await db.objects.get(targetSlide2.id), png);
+  assert.deepEqual(await db.objects.get(sharedBase), png);
+
+  // Also test failed object cleanup is surfaced honestly after DB delete
+  const failing = await save("delete-partial-fail");
+  const failingCover = failing.assets.find((asset) => asset.slot === "slide_1_meme")!;
+  const failingSlide2 = failing.assets.find((asset) => asset.slot === "slide_2_chat")!;
+  const originalRemove = db.objects.remove;
+  db.objects.remove = async (id: string) => {
+    if (id === failingCover.id) throw new Error("simulated r2 failure");
+    return originalRemove(id);
+  };
+  try {
+    const partial = await remove({ packId: failing.id, version: 1 });
+    assert.equal(partial.status, 200);
+    assert.deepEqual(await partial.json(), { deleted: failing.id, failedObjectIds: [failingCover.id] });
+    assert.equal(await db.store.get(failing.id), null);
+    await assert.rejects(() => db.objects.get(failingSlide2.id), hasStatus(404));
+    assert.deepEqual(await db.objects.get(failingCover.id), png);
+  } finally {
+    db.objects.remove = originalRemove;
+    await db.objects.remove(failingCover.id);
+  }
+});
