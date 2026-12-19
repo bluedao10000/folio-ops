@@ -18,7 +18,7 @@ test("private references, episode isolation, clean base and model-free retype", 
     await db.migrate();
     const { runChat, getBrief } = await import("../src/server/pi");
     const { POST } = await import("../app/api/references/route");
-    const { library, selectReferences, baseFor } = await import("../src/server/pi/references");
+    const { library, fallbackReference, selectReferences, baseFor } = await import("../src/server/pi/references");
     const episode = (await getBrief()).episodes[0];
     const {workSlug, chapterSlug, characterSlug} = episode;
     const upload = (data: string, kind = "frame") => POST(new Request("https://example.org/api/references", {
@@ -36,6 +36,20 @@ test("private references, episode isolation, clean base and model-free retype", 
     assert.throws(()=>selectReferences(choices,["unknown"],true));
     assert.deepEqual(await library({...episode,characterSlug:"other"}),[]);
     assert.deepEqual((await library({...episode,chapterSlug:"other"})).map(i=>i.id),[standard.id]);
+
+    const lookId = crypto.randomUUID();
+    const otherLookId = crypto.randomUUID();
+    await db.pool.query(
+      "INSERT INTO discovery.lookbook(work,digest,object_id,description) VALUES ($1,'d1',$2,'黑发蓝眼主角'), ('other-work','d2',$3,'其他作品')",
+      [workSlug, lookId, otherLookId],
+    );
+    const byName = await fallbackReference({ ...episode, characterSlug: "cast-alias", characterName: "参考" });
+    assert.equal(byName?.id, frame.id);
+    const byLookbook = await fallbackReference({ ...episode, characterSlug: "cast-alias", characterName: "不存在角色" });
+    assert.equal(byLookbook?.id, lookId);
+    assert.equal(byLookbook?.description, "黑发蓝眼主角");
+    assert.deepEqual((await library({ ...episode, characterSlug: "cast-alias" }, [lookId])).map(i => i.id), [lookId]);
+    assert.deepEqual(await library({ ...episode, characterSlug: "cast-alias" }, [otherLookId]), []);
     async function run(input: ChatRequest) {
       const events: OpsEvent[] = [];
       await runChat(input,e=>events.push(e),AbortSignal.timeout(30000));

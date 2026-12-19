@@ -2,18 +2,50 @@ import type { Episode, VisualReference, Layout } from "../../contracts/ops-types
 import { pool } from "../db/postgres";
 import { OpsError } from "./config";
 
-type Subject = Pick<Episode, "workSlug" | "characterSlug" | "chapterSlug">;
+type Subject = Pick<Episode, "workSlug" | "characterSlug" | "chapterSlug"> & { characterName?: string };
 export async function library(subject: Subject, ids: string[] = []) {
   const result = await pool.query<VisualReference>(`
     SELECT id,label,kind,chapter_slug AS "chapterSlug" FROM growth.visual_references
     WHERE (
       (work_slug=$1 AND character_slug=$2 AND (chapter_slug=$3 OR kind IN ('standard','costume')))
-      OR (cardinality($4::uuid[])>0 AND work_slug='uploaded')
+      OR (cardinality($4::uuid[])>0 AND (work_slug='uploaded' OR work_slug=$1))
     )
       AND (cardinality($4::uuid[])=0 OR id=ANY($4::uuid[]))
     ORDER BY (chapter_slug=$3) DESC, CASE kind WHEN 'frame' THEN 1 WHEN 'costume' THEN 2 ELSE 3 END,
       created_at DESC LIMIT 48`, [subject.workSlug, subject.characterSlug, subject.chapterSlug, ids]);
-  return result.rows;
+  if (!ids.length) return result.rows;
+  const matched = new Set(result.rows.map((row) => row.id));
+  const missing = ids.filter((id) => !matched.has(id));
+  if (!missing.length) return result.rows;
+  const lookbook = await pool.query<VisualReference>(`
+    SELECT object_id::text AS id, '作品参考图' AS label, 'standard' AS kind, 'lookbook' AS "chapterSlug"
+    FROM discovery.lookbook
+    WHERE work=$1 AND object_id=ANY($2::uuid[])
+    ORDER BY created DESC LIMIT 48`, [subject.workSlug, missing]);
+  return [...result.rows, ...lookbook.rows];
+}
+
+export async function fallbackReference(subject: Subject): Promise<{ id: string; label: string; description?: string } | undefined> {
+  const [exact] = await library(subject);
+  if (exact) return exact;
+  const name = subject.characterName?.trim();
+  if (name) {
+    const byName = await pool.query<{ id: string; label: string }>(`
+      SELECT id, label FROM growth.visual_references
+      WHERE work_slug=$1 AND strpos(label, $2) > 0
+      ORDER BY (chapter_slug=$3) DESC, CASE kind WHEN 'frame' THEN 1 WHEN 'costume' THEN 2 ELSE 3 END, created_at DESC
+      LIMIT 1`, [subject.workSlug, name, subject.chapterSlug]);
+    if (byName.rows[0]) return byName.rows[0];
+  }
+  const look = await pool.query<{ id: string; description: string }>(`
+    SELECT object_id::text AS id, description FROM discovery.lookbook
+    WHERE work=$1
+    ORDER BY created DESC
+    LIMIT 1`, [subject.workSlug]);
+  if (look.rows[0]) {
+    return { id: look.rows[0].id, label: "作品参考图", description: look.rows[0].description };
+  }
+  return undefined;
 }
 
 export function selectReferences(choices: VisualReference[], ids: string[], required: boolean) {

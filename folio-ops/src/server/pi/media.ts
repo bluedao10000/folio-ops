@@ -196,7 +196,8 @@ export async function typeset(base: Uint8Array, episode: Pick<Hooks, "workSlug"|
   const png = await sharp(base, {limitInputPixels: 24_000_000}).resize(1080,1440).png().toBuffer();
   if (layout === "clean") return png;
   const season = episode.workSlug.match(/-s(\d{1,2})-\d{4}$/)?.[1];
-  const label = displayText(episode.workTitle, 20) + (season ? "　第" + season + "季" : "") + " · 第" + episode.episode + "集";
+  const showSeason = season && !/第\s*[一二三四五六七八九十百0-9]+\s*季/u.test(episode.workTitle);
+  const label = displayText(episode.workTitle, 20) + (showSeason ? "　第" + season + "季" : "") + " · 第" + episode.episode + "集";
   const font = Math.min(layout === "subtitle" ? 54 : 88, Math.floor(938 / Array.from(title).length));
   return screenshot(`<img src="data:image/png;base64,${png.toString("base64")}"><footer class="${layout}">
     <small>${label}</small><b>${escapeHtml(title)}</b></footer>`, `
