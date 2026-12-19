@@ -103,7 +103,7 @@ export async function getHooks(ref: EpisodeChoice, signal: AbortSignal): Promise
         const characterName = shortText(cast.name, 120);
         character = {
           sceneId: String(candidate.slug), characterSlug: String(cast.slug), characterName,
-          question: `${characterName}，在「${shortText(candidate.title, 120) || shortText(chapter.title, 120)}」这一刻，哪件事让你改变了主意？`,
+          question: `${characterName}，刚才那段，咱俩注意到的是同一处吗？`,
         };
       }
     }
@@ -283,7 +283,15 @@ function runPreviewCli(executable: string, hooks: Hooks, input: unknown, signal:
   });
 }
 
-export async function roleplayReply(hooks: Hooks, hookPrompt: string, signal: AbortSignal) {
+const moods = ["calm", "guarded", "wavering", "flustered", "warm", "sharp"] as const;
+
+export interface RoleplayTurn {
+  answer: string;
+  cue?: string;
+  mood?: typeof moods[number];
+}
+
+export async function roleplayReply(hooks: Hooks, hookPrompt: string, signal: AbortSignal): Promise<RoleplayTurn> {
   signal.throwIfAborted();
   if (isDemo()) return demoReplies[hooks.workSlug];
 
@@ -325,5 +333,10 @@ export async function roleplayReply(hooks: Hooks, hookPrompt: string, signal: Ab
   const turn = records(record(session.state).turns)[0];
   const answer = shortText(turn?.answer, 2000);
   if (!answer) throw new OpsError("Folio 角色试演没有返回对话正文");
-  return answer;
+  const mood = shortText(turn?.mood, 24);
+  return {
+    answer,
+    cue: shortText(turn?.cue, 120) || undefined,
+    mood: moods.find(value => value === mood),
+  };
 }

@@ -342,9 +342,9 @@ export class CampaignTurn {
     const { workSlug, chapterSlug, workTitle, episode, characterSlug, characterName } = original ?? hooks;
     const draft = this.draft({ workSlug, chapterSlug, workTitle, episode, characterSlug, characterName },
       input.title, hookPrompt, true, [asset, chat, copy]);
-    const answer = await roleplayReply(hooks, hookPrompt, signal);
+    const turn = await roleplayReply(hooks, hookPrompt, signal);
     const cover = bytes ?? await objects.get(mediaObjectId(asset.mediaUrl));
-    const screenshot = await renderChat(hooks, hookPrompt, answer, signal, input.followUp);
+    const screenshot = await renderChat(hooks, hookPrompt, turn, signal, input.followUp);
     signal.throwIfAborted();
     if (usesBase(this.visualStyle)) {
       if (!asset.mediaUrl) asset.mediaUrl = await objects.put(asset.id, cover);
@@ -409,7 +409,7 @@ export class CampaignTurn {
     copy[field] = text.slice(0, start) + clean + text.slice(start + request.selection.length);
     const valid = field === "copyTitle" ? copyTitle.safeParse(copy.copyTitle) : copyBody.safeParse(copy.copyBody);
     if (!valid.success) throw new OpsError(field === "copyTitle"
-      ? "润色后的标题须为一行且最多 20 字" : "润色后的正文须为两到三句且最多 90 字");
+      ? "润色后的标题须为一行且最多 20 字" : "润色后的正文最多 90 字且不超过 4 句");
     await this.save(this.derivePack(source, field === "copyTitle" ? copy.copyTitle! : source.title, false, assets), signal);
   }
 

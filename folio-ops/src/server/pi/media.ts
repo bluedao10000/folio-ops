@@ -1,3 +1,4 @@
+import type { RoleplayTurn } from "./knowledge";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { timeouts } from "../timeouts";
@@ -209,22 +210,32 @@ export async function typeset(base: Uint8Array, episode: Pick<Hooks, "workSlug"|
     `,signal);
 }
 
-export async function renderChat(hooks: Hooks, question: string, answer: string, signal: AbortSignal,
+const moodLabels: Record<NonNullable<RoleplayTurn["mood"]>, string> = {
+  calm: "神色如常", guarded: "暗自戒备", wavering: "神色微动",
+  flustered: "有点破防", warm: "语气放软", sharp: "唇枪舌剑",
+};
+
+export async function renderChat(hooks: Hooks, question: string, turn: RoleplayTurn, signal: AbortSignal,
   followUp?: string) {
   const plane = await readFile(join(appRoot(), "public/brand/folio-plane.svg"), "utf8");
+  const { answer, mood } = turn;
+  const cue = shortText(turn.cue, 60);
+  const tone = mood && Object.hasOwn(moodLabels, mood) ? moodLabels[mood] : "当面回应";
   const length = Array.from(answer).length;
   const qLength = Array.from(question).length;
-  const compact = qLength > 60 || length > 135;
+  const compact = qLength > 45 || length + Array.from(cue).length > 110;
   const name = hooks.characterName;
   const season = hooks.workSlug?.match(/-s(\d{1,2})-\d{4}$/)?.[1];
-  const episode = `${season ? "第 " + season + " 季 · " : ""}第 ${hooks.episode} 集`;
+  const showSeason = season && !/第\s*[一二三四五六七八九十百0-9]+\s*季/u.test(hooks.workTitle);
+  const episode = `${showSeason ? "第 " + season + " 季 · " : ""}第 ${hooks.episode} 集`;
   return screenshot(`
     <main>
       <header>${plane}Folio 时光 <small>${isDemo() ? "演示试聊" : "角色试聊"}　02 / 02</small></header>
       <section>
         <div class="context">${displayText(hooks.workTitle, 19)}　${episode}</div>
         <p class="reader">${displayText(question, 95)}</p>
-        <div class="speaker">${plane}<b>${displayText(name, 16)}</b><em>角色演绎</em></div>
+        <div class="speaker">${plane}<b>${displayText(name, 16)}</b><em>${tone}</em></div>
+        ${cue ? `<p class="cue">${escapeHtml(cue)}</p>` : ""}
         <p class="reply">${displayText(answer, 210)}</p>
       </section>
       <footer>
@@ -235,19 +246,22 @@ export async function renderChat(hooks: Hooks, question: string, answer: string,
     </main>`, `
     main{height:100%;padding:0 60px 40px;background:#0b0e1a;color:#f4f6ff;display:flex;flex-direction:column}
     header,.speaker,.composer,aside{display:flex;align-items:center;gap:20px}
-    header{height:144px;font-size:46px;font-weight:700;border-bottom:2px solid #262d43}
+    header{flex:none;height:144px;font-size:46px;font-weight:700;border-bottom:2px solid #262d43}
     svg{width:68px;height:68px;flex:none}
     small,aside,.context{font-size:31px;color:#b3bfda;font-weight:400}
     small,span,strong{margin-left:auto}
-    section{padding-top:44px}
-    .context{color:#b3bfda;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    section{padding-top:32px;min-height:0;overflow:hidden}
+    .context{line-height:42px;color:#b3bfda;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     p{margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
-    .reader{width:fit-content;max-width:88%;margin:42px 0 44px auto;background:#20334c;border-radius:48px 48px 10px 48px;padding:28px 40px;font-size:${compact ? 32 : 44}px;line-height:1.52;-webkit-line-clamp:5}
-    .speaker{font-size:40px}
+    .reader{text-wrap:balance;width:fit-content;max-width:88%;margin:28px 0 30px auto;background:#20334c;border-radius:48px 48px 10px 48px;padding:22px 40px;font-size:${compact ? 32 : 44}px;line-height:${compact ? 46 : 64}px;-webkit-line-clamp:${compact ? 5 : 3}}
+    .speaker{font-size:40px;line-height:58px}
+    .speaker b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .speaker em{flex:none}
     .speaker svg{width:58px;height:58px}
     em{font-size:28px;color:#ff94bf;font-style:normal}
-    .reply{margin-top:20px;font-size:${compact ? 34 : length > 80 ? 40 : 48}px;line-height:1.65;-webkit-line-clamp:5}
-    footer{margin-top:auto;padding-top:22px}
+    .cue{margin-top:12px;border-left:4px solid #ff94bf99;padding-left:16px;font-size:30px;line-height:42px;color:#c4cce4;display:block;white-space:nowrap;text-overflow:ellipsis}
+    .reply{margin-top:16px;font-size:${compact ? 34 : length > 76 ? 40 : 48}px;line-height:1.5;-webkit-line-clamp:${!compact && length <= 76 ? 4 : 5}}
+    footer{flex:none;margin-top:auto;padding-top:22px;line-height:1.4}
     .next{color:#8dd1ff;font-size:36px;margin:12px 0 30px;line-height:1.45;-webkit-line-clamp:2}
     .composer{background:#151b2f;border:2px solid #303b57;color:#a8b5d2;border-radius:62px;padding:15px 18px 15px 42px;font-size:38px}
     strong{background:#ff8fb8;border-radius:50%;text-align:center;color:#151427;width:90px;line-height:90px;font-size:55px}

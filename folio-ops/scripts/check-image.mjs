@@ -33,10 +33,14 @@ async function checkDockerContext() {
       line.endsWith(" /app/" + source + " " + destination)), "Missing runtime copy " + source);
   }
   for (const value of ["HOSTNAME=0.0.0.0", "PORT=3000", "CHROMIUM_PATH=/usr/bin/chromium", "OPS_APP_ROOT=/app",
-    "USER node", "EXPOSE 3000", 'CMD ["node", "server.js"]']) assert(runtime.includes(value), value);
+    "USER node", "EXPOSE 3000", 'CMD ["node", "start-batch.cjs"]']) assert(runtime.includes(value), value);
   const ignored = (await readFile(join(project, ".dockerignore"), "utf8")).split(/\r?\n/);
   for (const item of ["**/.env*", "**/.dev.vars*", ".local", ".ops-data", ".wrangler", "node_modules", "!" + skill]) {
     assert(ignored.includes(item), "Check .dockerignore entry " + item);
+  }
+  for (const name of ["batch-loop.cjs", "start-batch.cjs"]) {
+    assert(runtime.split("\n").some(line => line.startsWith("COPY ") && line.includes("scripts/" + name) && line.endsWith(" ./")));
+    assert(ignored.includes("!scripts/" + name));
   }
   console.info("PASS · Dockerfile stages / context / runtime layout");
 }
@@ -59,6 +63,9 @@ async function stageApp(app) {
   await cp(join(project, ".next/static"), join(app, ".next/static"), { recursive: true });
   if (existsSync(join(project, "public"))) await cp(join(project, "public"), join(app, "public"), { recursive: true });
   await mkdir(join(app, ".pi/skills/folio-campaign"), { recursive: true });
+  for (const name of ["batch-loop.cjs", "start-batch.cjs"]) {
+    await cp(join(project, "scripts", name), join(app, name));
+  }
   await cp(join(project, skill), join(app, skill));
   assert.match(await readFile(join(app, skill), "utf8"), /^name: folio-campaign$/m);
 }
@@ -215,7 +222,7 @@ try {
   };
   checkPiImports(app, env);
 
-  const child = spawn(process.execPath, ["server.js"], { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["start-batch.cjs"], { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
   const closed = new Promise(done => child.once("close", done));
   let log = "";
   const capture = chunk => { log = (log + chunk).slice(-16_384); };

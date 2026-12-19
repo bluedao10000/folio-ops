@@ -58,12 +58,13 @@ async function reply(turn: CampaignTurn, step: number): Promise<string | ToolCal
       const prior = source?.assets.find(asset => asset.slot === "slide_1_meme")?.promptUsed;
       const variation = !request.regenerate ? "" : prior?.includes("青蓝逆光") ? "金紫撞色，" : "青蓝逆光，";
       const angle=request.layout==="magazine" ? 1 : request.layout==="subtitle" ? 2 : 0;
-      const title = angle===1 ? (cowboy?"酒吧出口藏着什么":"一支发簪泄露了什么") :
-        angle===2 ? (cowboy?"她为什么不看买家":"猫猫想摘下发簪的那一刻") : cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
-      const body = angle===1 ? (cowboy?"阿西莫夫盯着买家。卡特琳娜却在看出口，她发现了什么？":"陆孙才换过鱼脍，又问起发簪。这两件事之间藏着什么线索？") :
-        angle===2 ? (cowboy?"两人一起进门，却望向不同的地方。如果你是卡特琳娜，也会先看出口吗？":"猫猫惦记着卸下发饰，偏偏陆孙提到了发簪。要是你在场，会怎么接这句话？") : cowboy
-        ? "卡特琳娜和阿西莫夫一起进了酒吧。他盯着买家，她先去找出口。等到散场，两个人还会一起走吗？"
-        : "西都夜宴，陆孙刚替猫猫换过鱼脍，转眼又问起发簪。外使在这时提起北方的虫灾，席间谁先放下了筷子？";
+      const title = angle === 1 ? (cowboy ? "进门第一眼，先找出口" : "鱼刚换完，又夸发簪？") :
+        angle === 2 ? (cowboy ? "买家归你，退路归我" : "偏夸她最想摘的那支") :
+        cowboy ? "两个人进门，一双眼睛找退路" : "陆孙越是殷勤，猫猫越不敢动筷";
+      const body = angle === 1 ? (cowboy ? "倒回去看她进门那一眼，买家哪有出口要紧。" : "鱼脍刚换好，陆孙又夸起发簪。这顿饭我光顾着看猫猫的反应了。") :
+        angle === 2 ? (cowboy ? "他盘算着卖货，她盘算着怎么带他走。再看一眼那扇门，突然笑不出来了。" : "猫猫正愁这套发饰什么时候能卸，陆孙偏挑发簪夸。也太会挑了吧。") : cowboy
+        ? "一个进门找买家，一个进门找出口。图 2 她这句回得可真够快的。"
+        : "我还在看鱼脍，猫猫已经盯上换鱼的人了。翻到图 2，换你接她这句。";
       if (step === 0) return toolCall("folio_get_episode_hooks", { workSlug, chapterSlug });
       if (step === 1) return toolCall("generate_creative_meme", {
         aspectRatio: "3:4",
@@ -74,6 +75,7 @@ async function reply(turn: CampaignTurn, step: number): Promise<string | ToolCal
       });
       if (step === 2) return toolCall("render_slide2_chat", {
         workSlug, chapterSlug, characterSlug, hookPrompt: request.regenerate && source ? source.hookPrompt : question, title, copyBody: body,
+        followUp: cowboy ? "那他要是还在讨价还价，你等不等他？" : "他又夸你发簪了，这回还摘不摘？",
       });
       return "演示双图包已备好。右侧可查看封面、角色试聊和配文。";
     }

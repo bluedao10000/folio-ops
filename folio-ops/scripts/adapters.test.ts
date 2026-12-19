@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { getHooks, roleplayReply, weeklyEpisodes } from "../src/server/pi/knowledge";
-import { creativePicture } from "../src/server/pi/media";
+import { creativePicture, renderChat } from "../src/server/pi/media";
 import { OpsError } from "../src/server/pi/config";
 
 const signal = new AbortController().signal;
@@ -83,6 +83,7 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
     OPS_DEMO: "0", CONTENT_API_URL: "https://content.example", CONTENT_ROLEPLAY_TOKEN: randomUUID(),
     FOLIO_PREVIEW_URL: "https://rehearsal.example/turn", FOLIO_PREVIEW_TOKEN: randomUUID(),
   });
+  let turn: Record<string, unknown> = {answer:"你看看落款。", mood:"guarded", cue:" 把信封翻了个面 "};
   const work = "tidepost", chapter = "episode-1", question = "你为什么把信交给我？";
   const airedAt = "2026-01-01T00:00:00Z";
   const requests: Request[] = [];
@@ -102,7 +103,7 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
       scenes: [{id:"letter", character:"postman", characterName:"邮差", prompt:question, knowledge:[{text:sentinel}]}],
       editorial:{commentary:[{sceneId:"letter", hook:"信封的字迹", question, setup:"明明投递了两次。"}]},
     });
-    if (path === "/turn") return Response.json({session:{state:{turns:[{answer:"你看看落款。"}]}}});
+    if (path === "/turn") return Response.json({session:{state:{turns:[turn]}}});
     return new Response(null, {status:404});
   });
   const brief = await weeklyEpisodes(signal);
@@ -114,7 +115,13 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
   const hooks = await getHooks(brief.episodes[0], signal);
   assert.equal(hooks.question, question);
   assert(!JSON.stringify([brief, hooks]).includes(sentinel));
-  assert.equal(await roleplayReply(hooks, question, signal), "你看看落款。");
+  const acted = await roleplayReply(hooks, question, signal);
+  assert.deepEqual(acted, {answer:"你看看落款。", cue:"把信封翻了个面", mood:"guarded"});
+  turn = { answer:acted.answer, mood:"constructor", cue:" " };
+  const plain = await roleplayReply(hooks, question, signal);
+  assert.deepEqual(plain, {answer:acted.answer, mood:undefined, cue:undefined});
+  turn = {answer:"   ", mood:"warm"};
+  await assert.rejects(roleplayReply(hooks, question, signal), /没有返回对话正文/);
   for (const req of requests) {
     if (req.url.includes("/roleplay")) {
       assert.equal(req.headers.get("authorization"), "Bearer " + process.env.CONTENT_ROLEPLAY_TOKEN);
@@ -126,6 +133,26 @@ test("published knowledge and the rehearsal bridge use distinct credentials and 
       assert.equal(body.sceneId, "letter");
     } else assert(!req.headers.has("authorization"));
   }
+});
+
+test("trial PNG keeps the footer fixed with optional acting and long dialogue", async () => {
+  const {demoEpisodes, demoReplies} = await import("../src/server/pi/fixtures");
+  const hooks = demoEpisodes[0];
+  const {answer, mood, cue} = demoReplies[hooks.workSlug];
+  assert(cue && !answer.includes(cue));
+  const next = "他一夸，你还摘不摘？";
+  const plain = await renderChat(hooks, hooks.question, {answer}, signal, next);
+  const toned = await renderChat(hooks, hooks.question, {answer,mood}, signal, next);
+  const acted = await renderChat(hooks, hooks.question, {answer,mood,cue}, signal, next);
+  const long = await renderChat(hooks, "问".repeat(600), {answer:"答".repeat(2000),mood:"sharp",cue:"看".repeat(120)}, signal, next);
+  const footer = (png: Buffer) => sharp(png).extract({top:1070,left:0,width:1080,height:370}).raw().toBuffer();
+  for (const png of [plain,toned,acted,long]) {
+    const {format,width,height} = await sharp(png).metadata();
+    assert.deepEqual([format,width,height],["png",1080,1440]);
+    assert((await footer(plain)).equals(await footer(png)));
+  }
+  assert(!plain.equals(toned));
+  assert(!toned.equals(acted));
 });
 
 test("weeklyEpisodes falls back to latest-updates and published worlds, preserves partial timeout results, and flags missing roleplay token", async (t) => {

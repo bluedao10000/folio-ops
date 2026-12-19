@@ -417,9 +417,13 @@ test("supporting copy limits count characters and sentences independently of the
   assert(!copyBody.safeParse(prose + "啊" + tags).success);
   assert(!copyBody.safeParse(prose + tags + " #超限").success);
   assert(!copyBody.safeParse(prose + "#https://example.org").success);
-  assert(!copyBody.safeParse("一句。" + tags).success);
-  assert(!copyBody.safeParse("一句。").success);
-  assert(!copyBody.safeParse("一句。两句。三句。四句。").success);
+  for (const value of ["这眼神我懂", "一句。" + tags, "真的？！再看一眼", "一…二～三~", "一。二！三？四。", "第1集 #追番"]) {
+    assert.equal(copyBody.parse(value), value);
+  }
+  for (const value of [tags, "……！？", "一句。两句。三句。四句。五句。", "一…二～三~四. 五",
+    "正文\n换行", "末尾换行\n", "正文?explore=1", "字".repeat(91), "正文 #" + "字".repeat(21)]) {
+    assert(!copyBody.safeParse(value).success, value);
+  }
   assert(!copyBody.safeParse("有人开口了。去 https://www.codeiy.com/ 试聊。").success);
 });
 

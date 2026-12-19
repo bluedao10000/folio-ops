@@ -1,6 +1,6 @@
 import { modelSelection } from "../../contracts/model-selection";
 import { z } from "zod";
-import { copyProse } from "../copy";
+import { copyProse, isSingleLineCopy } from "../copy";
 import { providers, visualStyles } from "../../contracts/ops-types";
 
 export const uuid = z.uuid().transform(value => value.toLowerCase());
@@ -22,17 +22,17 @@ const episode = episodeRef.extend({
 });
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(value => !value.includes("\0"));
-const copyText = (max: number) => z.string().trim().refine(value => {
+const copyText = (max: number) => z.string().refine(isSingleLineCopy).trim().refine(value => {
   const length = Array.from(value).length;
-  return length > 0 && length <= max && !/[\r\n\u2028\u2029\0]|https?:\/\/|\?explore=/iu.test(value);
+  return length > 0 && length <= max;
 });
 export const copyTitle = copyText(20).describe("一行简体中文标题，最多 20 个字符。");
 export const copyBody = copyText(200).refine(value => {
   const prose = copyProse(value);
   if (!prose) return false;
-  const sentences = prose.split(/[。！？!?]+|\.(?=\s|$)/u).filter(part => /[\p{L}\p{N}]/u.test(part));
-  return sentences.length >= 2 && sentences.length <= 3;
-}).describe("正文 2 至 3 句，最多 90 字，不含深链。末尾可另附最多 5 个用空格分隔的 #话题，每个最多 20 字。");
+  const sentences = prose.split(/[。！？!?…～~]+|\.(?=\s|$)/u).filter(part => /[\p{L}\p{N}]/u.test(part));
+  return sentences.length >= 1 && sentences.length <= 4;
+}).describe("正文 1 至 4 句，最多 90 字，不含深链。末尾可另附最多 5 个用空格分隔的 #话题，每个最多 20 字。");
 
 const packStatus = z.enum(["DRAFT", "RETURNED", "APPROVED", "PUBLISHED", "ARCHIVED"]);
 const visualStyle = z.enum(visualStyles);
@@ -72,7 +72,7 @@ export const toolInputs = {
   }),
   render_slide2_chat: episodeRef.extend({
     characterSlug: sceneSlug, hookPrompt: text(600), title: copyTitle, copyBody,
-    followUp: copyText(40).optional().describe("给读者的下一问，最多 40 字。紧扣本集的另一条具体线索，不替角色作答。"),
+    followUp: copyText(40).optional().describe("给读者的下一问，最多 40 字。顺着话茬或本集另一个细节当面递话，不替角色作答。"),
   }),
   manage_packs: z.strictObject({
     action: z.enum(["query", "preview", "insights"]),
