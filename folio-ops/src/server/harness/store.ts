@@ -298,6 +298,13 @@ export async function importArtifact(raw: unknown, actor = "operator"): Promise<
         selectedCandidateId: run.selectedCandidateId,
         qualityGateStatus: run.qualityGateStatus,
         stagingStatus: run.stagingStatus,
+        ...(run.traceSummary.evolution
+          ? {
+              evolutionRounds: run.traceSummary.evolution.rounds.length,
+              evolutionMaxRounds: run.traceSummary.evolution.maxRounds,
+              evolutionStopReason: run.traceSummary.evolution.stopReason,
+            }
+          : {}),
       },
     });
     return { run, created: true };

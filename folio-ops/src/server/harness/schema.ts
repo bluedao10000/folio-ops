@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { OpsError } from "../db/validation";
+import {
+  EVOLUTION_STOP_REASONS,
+  validateEvolutionConsistency,
+  type EvolutionStopReason,
+} from "./evolution";
 
 export const HARNESS_ARTIFACT_SCHEMA_VERSION = "folio-harness-artifact/v1";
 export const harnessTaskFamilies = ["role-dialogue", "story-qa"] as const;
@@ -102,6 +107,28 @@ const traceCaseDigestSchema = z.object({
   error: z.string().max(2000).optional(),
 });
 
+export const evolutionStopReasons = EVOLUTION_STOP_REASONS;
+export type { EvolutionStopReason };
+
+export const evolutionRoundSchema = z.strictObject({
+  round: z.number().int().min(1).max(3),
+  candidateId: nonEmpty(200),
+  parentCandidateId: nonEmpty(200).optional(),
+  focus: nonEmpty(64),
+  delta: metricMap,
+  blockers: z.array(nonEmpty(64)).min(1).max(32).optional(),
+});
+
+export type EvolutionRound = z.infer<typeof evolutionRoundSchema>;
+
+export const traceEvolutionSchema = z.strictObject({
+  maxRounds: z.number().int().min(1).max(3),
+  stopReason: z.enum(EVOLUTION_STOP_REASONS),
+  rounds: z.array(evolutionRoundSchema).min(1).max(3),
+});
+
+export type TraceEvolution = z.infer<typeof traceEvolutionSchema>;
+
 export const evalArtifactSchema = z.object({
   schemaVersion: z.literal(HARNESS_ARTIFACT_SCHEMA_VERSION),
   runId: nonEmpty(200),
@@ -139,6 +166,7 @@ export const evalArtifactSchema = z.object({
     errorTraces: z.number().int().min(0),
     holdoutTraces: z.number().int().min(0),
     cases: z.array(traceCaseDigestSchema).max(1000).optional(),
+    evolution: traceEvolutionSchema.optional(),
   }),
   artifactSha256: hex64,
 });
@@ -249,6 +277,10 @@ export function parseAndVerifyArtifact(raw: unknown): EvalArtifact {
   const expectedSha = computeArtifactSha256(raw as Record<string, unknown>);
   if (expectedSha !== artifact.artifactSha256.toLowerCase()) {
     throw new OpsError(400, "评测 Artifact artifactSha256 校验失败，可能已被篡改");
+  }
+  const evoErrors = validateEvolutionConsistency(artifact);
+  if (evoErrors.length > 0) {
+    throw new OpsError(400, "演进 Artifact 校验失败: " + evoErrors[0]);
   }
   return artifact;
 }

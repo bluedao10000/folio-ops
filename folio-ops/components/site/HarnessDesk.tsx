@@ -8,6 +8,16 @@ import type {
   ReleasePointer,
   StoredEvalRun,
 } from "@/src/server/harness";
+import {
+  STOP_REASON_LABELS,
+  aggregateHoldoutDeltas,
+  evaluatePromotionEligibility,
+  explainEvolutionFocus,
+  getMetricLabel,
+  getOrderedFamilyMetrics,
+  summarizePromotionBlock,
+  type TraceEvolutionData,
+} from "@/src/server/harness/evolution";
 
 const familyTitle: Record<HarnessTaskFamily, string> = {
   "role-dialogue": "角色对话 (role-dialogue)",
@@ -42,12 +52,32 @@ function fmtPct(value: number | undefined): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function formatMetrics(values?: Record<string, number>): string {
-  if (!values || Object.keys(values).length === 0) return "暂无维度分数";
-  return Object.entries(values)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v.toFixed(2)}`)
+function formatOrderedMetrics(
+  family: HarnessTaskFamily,
+  values?: Record<string, number>,
+  asDelta = false,
+): string {
+  const ordered = getOrderedFamilyMetrics(family, values);
+  if (ordered.length === 0) return asDelta ? "暂无分差" : "暂无分数";
+  return ordered
+    .map(([k, v]) => `${getMetricLabel(k)} ${asDelta ? fmtDelta(v) : fmtScore(v)}`)
     .join(" · ");
+}
+
+function formatEvolutionSummary(evo?: TraceEvolutionData): string {
+  if (!evo) return "传统单轮";
+  const info = STOP_REASON_LABELS[evo.stopReason];
+  return `共 ${evo.rounds.length}/${evo.maxRounds} 轮 · ${info.badge}`;
+}
+
+function overallScopeLabel(run: StoredEvalRun): string {
+  return run.candidateSummary.holdoutTotal > 0 ? "训练+留出" : "仅训练";
+}
+
+function formatRoundStatus(r: { delta: Record<string, number>; blockers?: string[] }): string {
+  if (Object.keys(r.delta).length === 0) return "技术故障未完成评分";
+  if (r.blockers && r.blockers.length > 0) return `未达标 ${r.blockers.map(getMetricLabel).join("、")}`;
+  return "训练达标";
 }
 
 export function HarnessDesk({ compact = false }: { compact?: boolean }) {
@@ -205,12 +235,11 @@ export function HarnessDesk({ compact = false }: { compact?: boolean }) {
               const item = summary.families[family];
               const p = item.pointer;
               const latest = item.latestRun;
-              const canPromoteLatest = Boolean(
-                latest &&
-                latest.source === "staging" &&
-                latest.qualityGateStatus === "PASS" &&
-                latest.stagingStatus === "PASS",
-              );
+              const eligibility = latest ? evaluatePromotionEligibility(latest) : null;
+              const canPromoteLatest = Boolean(latest && eligibility?.allowed);
+              const latestEvo = latest?.traceSummary.evolution;
+              const latestStopInfo = latestEvo ? STOP_REASON_LABELS[latestEvo.stopReason] : null;
+              const latestHoldout = latest ? aggregateHoldoutDeltas(latest) : null;
               return (
                 <div
                   key={family}
@@ -225,31 +254,75 @@ export function HarnessDesk({ compact = false }: { compact?: boolean }) {
                     </span>
                   </div>
                   <small>
-                    当前指针：<code>{p.activeCandidateId}</code>　·　上一指针：<code>{p.previousCandidateId}</code>　·　v{p.version}
+                    当前指针 <code>{p.activeCandidateId}</code>　·　上一指针 <code>{p.previousCandidateId}</code>　·　v{p.version}
                   </small>
                   <small>
-                    回滚阈值：错误率 &gt; {fmtPct(p.thresholds.maxErrorRate)} · 超时率 &gt; {fmtPct(p.thresholds.maxTimeoutRate)} · 质量回归 &gt; {fmtScore(p.thresholds.maxQualityRegression)}
+                    回滚阈值 错误率 &gt; {fmtPct(p.thresholds.maxErrorRate)} · 超时率 &gt; {fmtPct(p.thresholds.maxTimeoutRate)} · 质量回归 &gt; {fmtScore(p.thresholds.maxQualityRegression)}
                   </small>
                   <small>
-                    累计 Staging Runs：{item.totalRuns}（双 PASS：{item.passedRuns}）
+                    累计预发运行 {item.totalRuns}（双门通过 {item.passedRuns}）
                   </small>
                   {latest ? (
-                    <div style={{ fontSize: 12, display: "grid", gap: 3 }}>
+                    <div style={{ fontSize: 12, display: "grid", gap: 4 }}>
                       <div>
-                        最近 Run：<code>{latest.runId}</code> · Candidate <code>{latest.selectedCandidateId}</code>
+                        最近运行 <code>{latest.runId}</code> · 末轮方案 <code>{latest.selectedCandidateId}</code>
                       </div>
                       <div>
-                        Gate：<b>{latest.qualityGateStatus}</b> · Staging：<b>{latest.stagingStatus}</b> · Holdout 错误：{latest.candidateSummary.holdoutErrors}/{latest.candidateSummary.holdoutTotal}
+                        质量门禁 <b>{latest.qualityGateStatus}</b> · 预发门禁 <b>{latest.stagingStatus}</b> · {formatEvolutionSummary(latestEvo)}
+                      </div>
+                      {latestEvo && latestStopInfo && (
+                        <div style={{ padding: "6px 8px", borderRadius: 6, background: "rgba(128,128,128,0.08)", display: "grid", gap: 3 }}>
+                          <div>
+                            <b>训练优化</b> · {latestStopInfo.detail}
+                          </div>
+                          {latestEvo.rounds.map((r) => (
+                            <div key={r.round}>
+                              第 {r.round} 轮（{explainEvolutionFocus(r.focus)}）{" "}
+                              {Object.keys(r.delta).length === 0
+                                ? "无训练分差"
+                                : formatOrderedMetrics(family, r.delta, true)}{" "}
+                              · {formatRoundStatus(r)}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div>
+                        <b>已评样本整体（{overallScopeLabel(latest)}）</b>{" "}
+                        {latest.candidateSummary.completed === 0 ? (
+                          <span>无有效评分（失败 {latest.candidateSummary.errors}/{latest.candidateSummary.total}）</span>
+                        ) : (
+                          <>
+                            综合分 {fmtScore(latest.metrics.candidateComposite)}（{fmtDelta(latest.metrics.compositeDelta)}） ·{" "}
+                            {formatOrderedMetrics(family, latest.metrics.candidate, false)}
+                          </>
+                        )}
                       </div>
                       <div>
-                        综合分：{fmtScore(latest.metrics.candidateComposite)}（Delta {fmtDelta(latest.metrics.compositeDelta)}） · 维度：{formatMetrics(latest.metrics.candidate)}
+                        <b>最终留出复核</b>{" "}
+                        {latestHoldout?.status === "not_run" ? (
+                          <span>未跑留出（0 条）</span>
+                        ) : latestHoldout?.status === "complete" ? (
+                          <>
+                            已跑 {latestHoldout.actualHoldoutCases} 条 · 综合分差 {fmtDelta(latestHoldout.compositeDelta)} ·{" "}
+                            {formatOrderedMetrics(family, latestHoldout.metricDelta, true)}
+                          </>
+                        ) : (
+                          <span>
+                            留出明细未齐全（记录 {latestHoldout?.actualHoldoutCases ?? 0}/{latestHoldout?.expectedHoldout ?? 0} 条，异常 {latest.candidateSummary.holdoutErrors}），暂不展示留出分差
+                          </span>
+                        )}
                       </div>
                       <div>
-                        延迟：TTFT avg {fmtMs(latest.latency.candidate.ttft.avgMs)} / p95 {fmtMs(latest.latency.candidate.ttft.p95Ms)} · Total avg {fmtMs(latest.latency.candidate.total.avgMs)} / p95 {fmtMs(latest.latency.candidate.total.p95Ms)}
+                        响应耗时 首字均值 {fmtMs(latest.latency.candidate.ttft.avgMs)} / P95 {fmtMs(latest.latency.candidate.ttft.p95Ms)} · 全程均值 {fmtMs(latest.latency.candidate.total.avgMs)} / P95 {fmtMs(latest.latency.candidate.total.p95Ms)}
                       </div>
+                      {!canPromoteLatest && (
+                        <div style={{ opacity: 0.8 }}>
+                          当前不可放量 · {summarizePromotionBlock(latest)}
+                        </div>
+                      )}
                     </div>
                   ) : (
-                    <small>尚未导入真实 staging 评测 Artifact。</small>
+                    <small>尚未导入预发评测记录。</small>
                   )}
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 4 }}>
                     <label style={{ fontSize: 12 }}>
@@ -303,62 +376,163 @@ export function HarnessDesk({ compact = false }: { compact?: boolean }) {
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
                   <thead>
                     <tr style={{ textAlign: "left", borderBottom: "1px solid currentColor" }}>
-                      <th style={{ padding: "6px 8px" }}>Run</th>
+                      <th style={{ padding: "6px 8px" }}>运行编号</th>
                       <th style={{ padding: "6px 8px" }}>任务族</th>
-                      <th style={{ padding: "6px 8px" }}>Candidate</th>
-                      <th style={{ padding: "6px 8px" }}>综合分 / Delta</th>
-                      <th style={{ padding: "6px 8px" }}>Holdout</th>
-                      <th style={{ padding: "6px 8px" }}>TTFT / Total (p95)</th>
-                      <th style={{ padding: "6px 8px" }}>Gate / Staging</th>
+                      <th style={{ padding: "6px 8px" }}>末轮方案</th>
+                      <th style={{ padding: "6px 8px" }}>训练优化</th>
+                      <th style={{ padding: "6px 8px" }}>已评整体综合分</th>
+                      <th style={{ padding: "6px 8px" }}>留出复核</th>
+                      <th style={{ padding: "6px 8px" }}>首字 / 全程 P95</th>
+                      <th style={{ padding: "6px 8px" }}>门禁状态</th>
                       <th style={{ padding: "6px 8px" }}>操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {runs.slice(0, compact ? 5 : 30).map((r) => (
-                      <tr key={r.runId} style={{ borderBottom: "1px solid rgba(128,128,128,0.2)" }}>
-                        <td style={{ padding: "6px 8px" }}><code>{r.runId}</code></td>
-                        <td style={{ padding: "6px 8px" }}>{r.taskFamily}</td>
-                        <td style={{ padding: "6px 8px" }}><code>{r.selectedCandidateId}</code></td>
-                        <td style={{ padding: "6px 8px" }}>
-                          {fmtScore(r.metrics.candidateComposite)} ({fmtDelta(r.metrics.compositeDelta)})
-                        </td>
-                        <td style={{ padding: "6px 8px" }}>
-                          {r.candidateSummary.holdoutErrors === 0 ? "PASS" : `ERR ${r.candidateSummary.holdoutErrors}`}/{r.candidateSummary.holdoutTotal}
-                        </td>
-                        <td style={{ padding: "6px 8px" }}>
-                          {fmtMs(r.latency.candidate.ttft.p95Ms)} / {fmtMs(r.latency.candidate.total.p95Ms)}
-                        </td>
-                        <td style={{ padding: "6px 8px" }}>
-                          {r.qualityGateStatus} / {r.stagingStatus}
-                        </td>
-                        <td style={{ padding: "6px 8px" }}>
-                          <button type="button" onClick={() => void inspectRun(r.runId)}>详情</button>
-                        </td>
-                      </tr>
-                    ))}
+                    {runs.slice(0, compact ? 5 : 30).map((r) => {
+                      const holdout = aggregateHoldoutDeltas(r);
+                      return (
+                        <tr key={r.runId} style={{ borderBottom: "1px solid rgba(128,128,128,0.2)" }}>
+                          <td style={{ padding: "6px 8px" }}><code>{r.runId}</code></td>
+                          <td style={{ padding: "6px 8px" }}>{r.taskFamily}</td>
+                          <td style={{ padding: "6px 8px" }}><code>{r.selectedCandidateId}</code></td>
+                          <td style={{ padding: "6px 8px" }}>
+                            {formatEvolutionSummary(r.traceSummary.evolution)}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            {r.candidateSummary.completed === 0
+                              ? "无有效评分"
+                              : `${fmtScore(r.metrics.candidateComposite)} (${fmtDelta(r.metrics.compositeDelta)}) · ${overallScopeLabel(r)}`}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            {holdout.status === "not_run"
+                              ? "未跑留出 (0)"
+                              : holdout.status === "complete"
+                                ? `已跑 ${holdout.actualHoldoutCases} · ${fmtDelta(holdout.compositeDelta)}`
+                                : `明细未全 (${holdout.actualHoldoutCases}/${holdout.expectedHoldout})`}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            {fmtMs(r.latency.candidate.ttft.p95Ms)} / {fmtMs(r.latency.candidate.total.p95Ms)}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            {r.qualityGateStatus} / {r.stagingStatus}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            <button type="button" onClick={() => void inspectRun(r.runId)}>详情</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
           </details>
 
-          {selectedRun && (
-            <div className="edition-row" style={{ marginTop: 10, padding: 12, borderRadius: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong>Run 详情：{selectedRun.runId}</strong>
-                <button type="button" onClick={() => setSelectedRun(null)}>关闭</button>
+          {selectedRun && (() => {
+            const evo = selectedRun.traceSummary.evolution;
+            const stopInfo = evo ? STOP_REASON_LABELS[evo.stopReason] : null;
+            const promo = evaluatePromotionEligibility(selectedRun);
+            const holdout = aggregateHoldoutDeltas(selectedRun);
+            return (
+              <div className="edition-row" data-testid="harness-run-detail" style={{ marginTop: 10, padding: 12, borderRadius: 10, display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong>运行详情 {selectedRun.runId} · {familyTitle[selectedRun.taskFamily]}</strong>
+                  <button type="button" onClick={() => setSelectedRun(null)}>关闭</button>
+                </div>
+                <p style={{ fontSize: 12, margin: 0 }}>
+                  清单摘要 <code>{selectedRun.manifestHash.slice(0, 16)}…</code> · 训练集摘要 <code>{selectedRun.trainingHash.slice(0, 16)}…</code> · 产物校验 <code>{selectedRun.artifactSha256.slice(0, 16)}…</code>
+                </p>
+                <p style={{ fontSize: 12, margin: 0 }}>
+                  策略 {selectedRun.candidateConfig.strategy} · 模型 {selectedRun.candidateConfig.model || "—"} · 对比结果 {selectedRun.pairwise.winner}（提升 {selectedRun.pairwise.casesImproved} / 持平 {selectedRun.pairwise.casesTied} / 回退 {selectedRun.pairwise.casesRegressed}）
+                </p>
+                <p style={{ fontSize: 12, margin: 0 }}>
+                  发布判定 <b>{promo.allowed ? "可放量" : "禁止放量"}</b> · {summarizePromotionBlock(selectedRun)}（训练、整体、留出及技术门禁均影响发布）
+                </p>
+
+                <div data-testid="evolution-detail" style={{ fontSize: 12, padding: 10, borderRadius: 8, background: "rgba(128,128,128,0.08)", display: "grid", gap: 6 }}>
+                  <strong>第 1 步 训练集自动优化（相对基线均值分差）</strong>
+                  {evo && stopInfo ? (
+                    <>
+                      <div>
+                        共执行 <b>{evo.rounds.length} / {evo.maxRounds} 轮</b> · 停止结果 <b>{stopInfo.badge}</b> · {stopInfo.detail}
+                      </div>
+                      <div style={{ display: "grid", gap: 6 }}>
+                        {evo.rounds.map((r, idx) => {
+                          const isLast = idx === evo.rounds.length - 1;
+                          const emptyDelta = Object.keys(r.delta).length === 0;
+                          return (
+                            <div
+                              key={r.round}
+                              style={{ padding: 8, borderRadius: 6, border: "1px solid rgba(128,128,128,0.22)", display: "grid", gap: 3 }}
+                            >
+                              <div>
+                                <b>第 {r.round} 轮</b> · 方案 <code>{r.candidateId}</code>
+                                {r.parentCandidateId ? <> · 承接 <code>{r.parentCandidateId}</code></> : <> · 初始轮</>}
+                                {isLast ? <> · <b>末轮方案</b></> : null}
+                              </div>
+                              <div>
+                                调整重点 {explainEvolutionFocus(r.focus)}
+                              </div>
+                              <div>
+                                训练分差{" "}
+                                {emptyDelta
+                                  ? "无训练分差"
+                                  : formatOrderedMetrics(selectedRun.taskFamily, r.delta, true)}
+                              </div>
+                              <div>
+                                本轮状态 {formatRoundStatus(r)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <div>该记录为传统单轮评测，不包含自动优化轮次。</div>
+                  )}
+                </div>
+
+                <div data-testid="overall-detail" style={{ fontSize: 12, padding: 10, borderRadius: 8, background: "rgba(128,128,128,0.06)", display: "grid", gap: 4 }}>
+                  <strong>已评样本整体（{overallScopeLabel(selectedRun)} · 完成 {selectedRun.candidateSummary.completed}/{selectedRun.candidateSummary.total}）</strong>
+                  {selectedRun.candidateSummary.completed === 0 ? (
+                    <div>候选样本全部失败，无有效整体评分。</div>
+                  ) : (
+                    <>
+                      <div>
+                        整体综合分 {fmtScore(selectedRun.metrics.candidateComposite)}（相对基线 {fmtDelta(selectedRun.metrics.compositeDelta)}）
+                      </div>
+                      <div>
+                        整体各维得分 {formatOrderedMetrics(selectedRun.taskFamily, selectedRun.metrics.candidate, false)}
+                      </div>
+                      <div>
+                        整体各维分差 {formatOrderedMetrics(selectedRun.taskFamily, selectedRun.metrics.delta, true)}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div data-testid="holdout-detail" style={{ fontSize: 12, padding: 10, borderRadius: 8, background: "rgba(128,128,128,0.06)", display: "grid", gap: 4 }}>
+                  <strong>第 2 步 最终留出复核（仅留出样本）</strong>
+                  {holdout.status === "not_run" ? (
+                    <div>本次未跑留出复核（0 条留出样本），记录仅留档，不可放量。</div>
+                  ) : holdout.status === "complete" ? (
+                    <>
+                      <div>
+                        留出样本 {holdout.actualHoldoutCases} 条 · 异常 {selectedRun.candidateSummary.holdoutErrors} · 留出综合分差 {fmtDelta(holdout.compositeDelta)}
+                      </div>
+                      <div>
+                        留出各维分差 {formatOrderedMetrics(selectedRun.taskFamily, holdout.metricDelta, true)}
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      留出样本明细未齐全（已记录 {holdout.actualHoldoutCases}/{holdout.expectedHoldout} 条，异常 {selectedRun.candidateSummary.holdoutErrors}），暂不展示留出分差。
+                    </div>
+                  )}
+                </div>
               </div>
-              <p style={{ fontSize: 12 }}>
-                manifestHash: <code>{selectedRun.manifestHash.slice(0, 16)}…</code> · trainingHash: <code>{selectedRun.trainingHash.slice(0, 16)}…</code> · artifactSha256: <code>{selectedRun.artifactSha256.slice(0, 16)}…</code>
-              </p>
-              <p style={{ fontSize: 12 }}>
-                策略：{selectedRun.candidateConfig.strategy} · 模型：{selectedRun.candidateConfig.model || "—"} · Pairwise：{selectedRun.pairwise.winner}（+{selectedRun.pairwise.casesImproved} / -{selectedRun.pairwise.casesRegressed} / ={selectedRun.pairwise.casesTied}）
-              </p>
-              <p style={{ fontSize: 12 }}>
-                Trace 摘要：{selectedRun.traceSummary.traceSchemaVersion} · 总计 {selectedRun.traceSummary.totalTraces} 条（错误 {selectedRun.traceSummary.errorTraces} · Holdout {selectedRun.traceSummary.holdoutTraces}）
-              </p>
-            </div>
-          )}
+            );
+          })()}
 
           {!compact && (
             <details style={{ marginTop: 10 }}>

@@ -1,4 +1,5 @@
 import { OpsError } from "../db/validation";
+import { evaluatePromotionEligibility, type PromotionCheckInput } from "./evolution";
 import type {
   AutoRollbackRequest,
   EvalArtifact,
@@ -36,18 +37,8 @@ export interface PromotionEligibility {
   reasons: string[];
 }
 
-export function canPromoteArtifact(artifact: Pick<EvalArtifact, "source" | "qualityGate" | "stagingStatus">): PromotionEligibility {
-  const reasons: string[] = [];
-  if (artifact.source !== "staging") {
-    reasons.push(`artifact source ${JSON.stringify(artifact.source)} is not staging`);
-  }
-  if (artifact.qualityGate.status !== "PASS") {
-    reasons.push("qualityGate is not PASS");
-  }
-  if (artifact.stagingStatus !== "PASS") {
-    reasons.push("stagingStatus is not PASS");
-  }
-  return { allowed: reasons.length === 0, reasons };
+export function canPromoteArtifact(artifact: PromotionCheckInput): PromotionEligibility {
+  return evaluatePromotionEligibility(artifact);
 }
 
 export interface PlannedPointerUpdate {
@@ -64,7 +55,21 @@ export interface PlannedPointerUpdate {
 
 export function planPromote(
   current: ReleasePointer,
-  artifact: Pick<EvalArtifact, "taskFamily" | "runId" | "selectedCandidateId" | "artifactSha256" | "source" | "qualityGate" | "stagingStatus">,
+  artifact: Pick<
+    EvalArtifact,
+    | "taskFamily"
+    | "runId"
+    | "selectedCandidateId"
+    | "baselineCandidateId"
+    | "artifactSha256"
+    | "source"
+    | "qualityGate"
+    | "stagingStatus"
+    | "baselineSummary"
+    | "candidateSummary"
+    | "metrics"
+    | "traceSummary"
+  >,
   input: Pick<PromoteRequest, "canaryPercent" | "thresholds">,
 ): PlannedPointerUpdate {
   if (artifact.taskFamily !== current.taskFamily) {

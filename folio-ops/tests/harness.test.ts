@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +8,16 @@ import { isolateDemo } from "../scripts/demo-env";
 import { startPostgres } from "../scripts/postgres";
 import { authorize, editorEmailHeader } from "../src/server/access";
 import {
+  STOP_REASON_LABELS,
+  aggregateHoldoutDeltas,
+  canPromoteArtifact,
   computeArtifactSha256,
   evaluateAutoRollback,
   parseAndVerifyArtifact,
+  summarizePromotionBlock,
   type EvalArtifact,
   type HarnessTaskFamily,
+  type TraceEvolution,
 } from "../src/server/harness";
 
 type DatabaseModule = typeof import("../src/server/db");
@@ -419,4 +425,626 @@ test("Release canary enforces qualityGate+staging PASS, tracks previous pointer,
 
   const remainingRuns = await db.pool.query("SELECT count(*)::int AS c FROM harness.eval_runs");
   assert.equal(remainingRuns.rows[0].c, 5);
+});
+
+function buildEvolutionArtifact(
+  family: HarnessTaskFamily,
+  overrides: Partial<EvalArtifact> & { evolution?: TraceEvolution } = {},
+): EvalArtifact {
+  const isRole = family === "role-dialogue";
+  const selectedId = overrides.selectedCandidateId ?? (isRole ? "cand-role-r2" : "cand-story-r2");
+  const baselineId = overrides.baselineCandidateId ?? "cand-0000000000000000";
+  const defaultEvo: TraceEvolution = isRole
+    ? {
+        maxRounds: 3,
+        stopReason: "passed",
+        rounds: [
+          {
+            round: 1,
+            candidateId: "cand-role-r1",
+            focus: "seed",
+            delta: { empathy: -0.04, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 },
+            blockers: ["empathy", "compositeScore"],
+          },
+          {
+            round: 2,
+            candidateId: selectedId,
+            parentCandidateId: "cand-role-r1",
+            focus: "empathy",
+            delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 },
+          },
+        ],
+      }
+    : {
+        maxRounds: 3,
+        stopReason: "passed",
+        rounds: [
+          {
+            round: 1,
+            candidateId: "cand-story-r1",
+            focus: "seed",
+            delta: { evidence: -0.02, citationSafety: 0 },
+            blockers: ["evidence", "compositeScore"],
+          },
+          {
+            round: 2,
+            candidateId: selectedId,
+            parentCandidateId: "cand-story-r1",
+            focus: "evidence",
+            delta: { evidence: 0.08, citationSafety: 0 },
+          },
+        ],
+      };
+
+  const baseMetrics: Record<string, number> = isRole
+    ? { empathy: 0.83, liveliness: 0.83, voice: 0.83, characterConsistency: 0.83, emotion: 0.83 }
+    : { evidence: 0.8, citationSafety: 0.9 };
+  const candMetrics: Record<string, number> = isRole
+    ? { empathy: 0.94, liveliness: 0.83, voice: 0.83, characterConsistency: 0.83, emotion: 0.83 }
+    : { evidence: 0.88, citationSafety: 0.9 };
+  const deltaMetrics: Record<string, number> = isRole
+    ? { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }
+    : { evidence: 0.08, citationSafety: 0 };
+  const baseComp = isRole ? 0.83 : 0.85;
+  const candComp = isRole ? 0.852 : 0.89;
+  const compDelta = isRole ? 0.022 : 0.04;
+
+  const defaultChecks: Record<string, boolean> = {
+    selected: true,
+    baselineComplete: true,
+    candidateEvaluated: true,
+    holdoutEvaluated: true,
+    candidateErrors: true,
+    holdoutErrors: true,
+    compositeScore: true,
+    metricScore: true,
+    requiredMetricsComplete: true,
+    candidateWins: true,
+    holdoutNoRegression: true,
+    holdoutMetricsNoRegression: true,
+    evolutionPassed: true,
+    ...(isRole
+      ? {
+          empathyStrictImprovement: true,
+          empathyNoRegression: true,
+          livelinessNoRegression: true,
+          voiceNoRegression: true,
+          characterConsistencyNoRegression: true,
+          emotionNoRegression: true,
+        }
+      : {
+          evidenceNoRegression: true,
+          citationSafetyNoRegression: true,
+        }),
+  };
+
+  const evolution = overrides.evolution ?? defaultEvo;
+  return buildArtifact({
+    taskFamily: family,
+    runId: overrides.runId ?? `srun-evo-${family}-001`,
+    selectedCandidateId: selectedId,
+    baselineCandidateId: baselineId,
+    qualityGate: overrides.qualityGate ?? { status: "PASS", checks: defaultChecks },
+    stagingStatus: overrides.stagingStatus ?? "PASS",
+    baselineSummary: overrides.baselineSummary ?? {
+      candidateId: baselineId,
+      total: 12,
+      completed: 12,
+      errors: 0,
+      timeouts: 0,
+      holdoutTotal: 4,
+      holdoutErrors: 0,
+      errorRate: 0,
+      timeoutRate: 0,
+      metrics: baseMetrics,
+      compositeScore: baseComp,
+      latency: {
+        ttft: { samples: 12, avgMs: 120, p50Ms: 120, p95Ms: 150, maxMs: 160 },
+        total: { samples: 12, avgMs: 400, p50Ms: 400, p95Ms: 450, maxMs: 480 },
+      },
+    },
+    candidateSummary: overrides.candidateSummary ?? {
+      candidateId: selectedId,
+      total: 12,
+      completed: 12,
+      errors: 0,
+      timeouts: 0,
+      holdoutTotal: 4,
+      holdoutErrors: 0,
+      errorRate: 0,
+      timeoutRate: 0,
+      metrics: candMetrics,
+      compositeScore: candComp,
+      latency: {
+        ttft: { samples: 12, avgMs: 100, p50Ms: 100, p95Ms: 130, maxMs: 140 },
+        total: { samples: 12, avgMs: 360, p50Ms: 360, p95Ms: 410, maxMs: 430 },
+      },
+    },
+    pairwise: overrides.pairwise ?? {
+      winner: "candidate",
+      compositeDelta: compDelta,
+      metricDelta: deltaMetrics,
+      ttftDeltaMs: -20,
+      totalLatencyDeltaMs: -40,
+      errorRateDelta: 0,
+      timeoutRateDelta: 0,
+      casesImproved: 12,
+      casesRegressed: 0,
+      casesTied: 0,
+    },
+    metrics: overrides.metrics ?? {
+      baseline: baseMetrics,
+      candidate: candMetrics,
+      delta: deltaMetrics,
+      baselineComposite: baseComp,
+      candidateComposite: candComp,
+      compositeDelta: compDelta,
+    },
+    traceSummary: overrides.traceSummary ?? {
+      traceSchemaVersion: "folio-trace/v1",
+      totalTraces: 24,
+      errorTraces: 0,
+      holdoutTraces: 8,
+      evolution,
+    },
+    ...(overrides.stagingReasons ? { stagingReasons: overrides.stagingReasons } : {}),
+  });
+}
+
+test("Evolution double-parse preserves SHA, rejects tampering, strict extra fields, and invalid chains", () => {
+  // Legacy non-evolution artifact passes double-parse cleanly without injecting fields.
+  const legacy = buildArtifact({ runId: "srun-legacy-double" });
+  const legacyParsed1 = parseAndVerifyArtifact(legacy);
+  const legacyParsed2 = parseAndVerifyArtifact(legacyParsed1);
+  assert.equal(legacyParsed2.artifactSha256, legacy.artifactSha256);
+  assert.equal(legacyParsed2.traceSummary.evolution, undefined);
+
+  // Legacy artifact with stray evolutionPassed check is rejected.
+  const strayEvolutionCheck = buildArtifact({
+    runId: "srun-stray-evo-check",
+    qualityGate: {
+      status: "PASS",
+      checks: { selected: true, evolutionPassed: true },
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(strayEvolutionCheck), /无 evolution 记录却包含 qualityGate\.checks\.evolutionPassed/);
+
+  // New evolution artifacts pass double-parse for both task families.
+  for (const family of ["role-dialogue", "story-qa"] as const) {
+    const evo = buildEvolutionArtifact(family);
+    const p1 = parseAndVerifyArtifact(evo);
+    const p2 = parseAndVerifyArtifact(p1);
+    assert.equal(p2.artifactSha256, evo.artifactSha256);
+    assert.equal(p2.traceSummary.evolution?.stopReason, "passed");
+  }
+
+  // Tampering evolution without recomputing SHA is rejected.
+  const validRole = buildEvolutionArtifact("role-dialogue");
+  const tamperedEvo = structuredClone(validRole);
+  tamperedEvo.traceSummary.evolution!.stopReason = "budget";
+  assert.throws(() => parseAndVerifyArtifact(tamperedEvo), /artifactSha256/);
+
+  // Strict schema rejects undeclared fields inside evolution/round.
+  const withExtraField = structuredClone(validRole) as unknown as Record<string, unknown>;
+  (withExtraField.traceSummary as Record<string, unknown>).evolution = {
+    ...validRole.traceSummary.evolution!,
+    rawPrompt: "should not be allowed",
+  };
+  withExtraField.artifactSha256 = computeArtifactSha256(withExtraField);
+  assert.throws(() => parseAndVerifyArtifact(withExtraField), /格式无效/);
+
+  // Over budget (rounds.length > maxRounds).
+  const overBudget = buildEvolutionArtifact("role-dialogue", {
+    evolution: {
+      maxRounds: 1,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-r1", focus: "seed", delta: { empathy: -0.02, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, blockers: ["empathy"] },
+        { round: 2, candidateId: "cand-role-r2", parentCandidateId: "cand-r1", focus: "empathy", delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 } },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(overBudget), /超过 maxRounds 预算/);
+
+  // Broken parent chain.
+  const brokenChain = buildEvolutionArtifact("role-dialogue", {
+    evolution: {
+      maxRounds: 3,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-r1", focus: "seed", delta: { empathy: -0.02, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, blockers: ["empathy"] },
+        { round: 2, candidateId: "cand-role-r2", parentCandidateId: "cand-wrong", focus: "empathy", delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 } },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(brokenChain), /演进链条断裂/);
+
+  // Duplicate candidateId across rounds.
+  const dupCandidate = buildEvolutionArtifact("role-dialogue", {
+    selectedCandidateId: "cand-dup",
+    evolution: {
+      maxRounds: 3,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-dup", focus: "seed", delta: { empathy: -0.02, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, blockers: ["empathy"] },
+        { round: 2, candidateId: "cand-dup", parentCandidateId: "cand-dup", focus: "empathy", delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 } },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(dupCandidate), /重复 candidateId/);
+
+  // Final round candidateId mismatch with selectedCandidateId.
+  const mismatchedFinal = buildEvolutionArtifact("role-dialogue", {
+    selectedCandidateId: "cand-other",
+    evolution: {
+      maxRounds: 3,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-r1", focus: "seed", delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 } },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(mismatchedFinal), /selectedCandidateId/);
+
+  // Non-passed stopReason with PASS qualityGate is rejected.
+  const nonPassedWithPass = buildEvolutionArtifact("role-dialogue", {
+    qualityGate: { status: "PASS", checks: { evolutionPassed: false } },
+    evolution: {
+      maxRounds: 3,
+      stopReason: "plateau",
+      rounds: [
+        { round: 1, candidateId: "cand-role-r2", focus: "seed", delta: { empathy: 0, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, blockers: ["empathy"] },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(nonPassedWithPass), /qualityGate\.status 必须为 FAIL/);
+
+  // Empty blockers array must be omitted.
+  const emptyBlockers = buildEvolutionArtifact("role-dialogue", {
+    evolution: {
+      maxRounds: 3,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-role-r2", focus: "seed", delta: { empathy: 0.11, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, blockers: [] },
+      ],
+    },
+  });
+  assert.throws(() => parseAndVerifyArtifact(emptyBlockers), /格式无效/);
+});
+
+test("Evolution import allows training failures (holdoutTotal=0) while manual & auto promotion enforce strict guards", async () => {
+  const runsRoute = await import("../app/api/harness/runs/route");
+  const promoteRoute = await import("../app/api/harness/release/promote/route");
+
+  // 1. Technical failure with holdoutTotal=0 and delta={}: import succeeds (201), promotion blocked (422).
+  const techFail = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-evo-tech-fail",
+    selectedCandidateId: "cand-tech-1",
+    qualityGate: {
+      status: "FAIL",
+      reasons: ["evolution stopReason=technical (evolutionPassed check failed)"],
+      checks: { evolutionPassed: false, holdoutEvaluated: false },
+    },
+    stagingStatus: "FAIL",
+    stagingReasons: ["no holdout fixtures evaluated"],
+    baselineSummary: {
+      candidateId: "cand-0000000000000000",
+      total: 8,
+      completed: 8,
+      errors: 0,
+      timeouts: 0,
+      holdoutTotal: 0,
+      holdoutErrors: 0,
+      errorRate: 0,
+      timeoutRate: 0,
+      metrics: { empathy: 0.83, liveliness: 0.83, voice: 0.83, characterConsistency: 0.83, emotion: 0.83 },
+      compositeScore: 0.83,
+      latency: {
+        ttft: { samples: 8, avgMs: 100, p50Ms: 100, p95Ms: 120, maxMs: 130 },
+        total: { samples: 8, avgMs: 300, p50Ms: 300, p95Ms: 350, maxMs: 380 },
+      },
+    },
+    candidateSummary: {
+      candidateId: "cand-tech-1",
+      total: 8,
+      completed: 0,
+      errors: 8,
+      timeouts: 0,
+      holdoutTotal: 0,
+      holdoutErrors: 0,
+      errorRate: 1,
+      timeoutRate: 0,
+      compositeScore: 0,
+      latency: {
+        ttft: { samples: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
+        total: { samples: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
+      },
+    },
+    evolution: {
+      maxRounds: 3,
+      stopReason: "technical",
+      rounds: [{ round: 1, candidateId: "cand-tech-1", focus: "seed", delta: {} }],
+    },
+  });
+  const techRes = await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", techFail));
+  assert.equal(techRes.status, 201);
+  assert.equal(canPromoteArtifact(techFail).allowed, false);
+  const techPromote = await promoteRoute.POST(
+    jsonReq("http://localhost/api/harness/release/promote", {
+      taskFamily: "role-dialogue",
+      runId: "srun-evo-tech-fail",
+      canaryPercent: 10,
+      reason: "should reject technical fail",
+    }),
+  );
+  assert.equal(techPromote.status, 422);
+
+  // 2. Forged PASS artifact missing required check (holdoutMetricsNoRegression): importable, rejected on manual promote (422).
+  const missingCheck = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-evo-missing-check",
+    selectedCandidateId: "cand-missing-check",
+  });
+  delete missingCheck.qualityGate.checks.holdoutMetricsNoRegression;
+  missingCheck.artifactSha256 = computeArtifactSha256(missingCheck as unknown as Record<string, unknown>);
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", missingCheck))).status, 201);
+  assert.equal(canPromoteArtifact(missingCheck).allowed, false);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "role-dialogue",
+        runId: "srun-evo-missing-check",
+        canaryPercent: 10,
+        reason: "should reject missing holdoutMetricsNoRegression",
+      }),
+    )).status,
+    422,
+  );
+
+  // 3. Forged PASS artifact with mean/delta mismatch (> 1.5e-6): rejected on manual promote (422).
+  const badDelta = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-evo-bad-delta",
+    selectedCandidateId: "cand-bad-delta",
+  });
+  badDelta.metrics.delta!.empathy = 0.25; // candidate 0.94 - baseline 0.83 = 0.11 != 0.25
+  badDelta.artifactSha256 = computeArtifactSha256(badDelta as unknown as Record<string, unknown>);
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", badDelta))).status, 201);
+  assert.equal(canPromoteArtifact(badDelta).allowed, false);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "role-dialogue",
+        runId: "srun-evo-bad-delta",
+        canaryPercent: 10,
+        reason: "should reject delta mismatch",
+      }),
+    )).status,
+    422,
+  );
+
+  // 4. Final round training empathy did not strictly improve (0) even if holdout claims PASS: rejected (422).
+  const flatTrainEmpathy = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-evo-flat-train",
+    selectedCandidateId: "cand-flat-train",
+    evolution: {
+      maxRounds: 3,
+      stopReason: "passed",
+      rounds: [
+        { round: 1, candidateId: "cand-flat-train", focus: "seed", delta: { empathy: 0, liveliness: 0.05, voice: 0, characterConsistency: 0, emotion: 0 } },
+      ],
+    },
+  });
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", flatTrainEmpathy))).status, 201);
+  assert.equal(canPromoteArtifact(flatTrainEmpathy).allowed, false);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "role-dialogue",
+        runId: "srun-evo-flat-train",
+        canaryPercent: 10,
+        reason: "should reject flat training empathy",
+      }),
+    )).status,
+    422,
+  );
+
+  // 5. Valid role-dialogue evolution with 6-decimal rounding tolerance promotes cleanly (200).
+  const validRole = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-evo-role-pass",
+    selectedCandidateId: "cand-role-pass",
+  });
+  validRole.metrics.candidate!.empathy = 0.883333;
+  validRole.metrics.baseline!.empathy = 0.83;
+  validRole.metrics.delta!.empathy = 0.053333;
+  validRole.candidateSummary.metrics!.empathy = 0.883333;
+  validRole.metrics.candidateComposite = 0.840667;
+  validRole.metrics.baselineComposite = 0.83;
+  validRole.metrics.compositeDelta = 0.010667;
+  validRole.candidateSummary.compositeScore = 0.840667;
+  validRole.artifactSha256 = computeArtifactSha256(validRole as unknown as Record<string, unknown>);
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", validRole))).status, 201);
+  assert.equal(canPromoteArtifact(validRole).allowed, true);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "role-dialogue",
+        runId: "srun-evo-role-pass",
+        canaryPercent: 10,
+        reason: "valid role evolution promote",
+      }),
+    )).status,
+    200,
+  );
+
+  // 6. Valid story-qa evolution promotes cleanly (200), while regressed citationSafety is blocked (422).
+  const validStory = buildEvolutionArtifact("story-qa", {
+    runId: "srun-evo-story-pass",
+    selectedCandidateId: "cand-story-pass",
+  });
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", validStory))).status, 201);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "story-qa",
+        runId: "srun-evo-story-pass",
+        canaryPercent: 10,
+        reason: "valid story evolution promote",
+      }),
+    )).status,
+    200,
+  );
+
+  const badStory = buildEvolutionArtifact("story-qa", {
+    runId: "srun-evo-story-regress",
+    selectedCandidateId: "cand-story-regress",
+  });
+  badStory.metrics.candidate!.citationSafety = 0.89;
+  badStory.metrics.delta!.citationSafety = -0.01;
+  badStory.candidateSummary.metrics!.citationSafety = 0.89;
+  badStory.artifactSha256 = computeArtifactSha256(badStory as unknown as Record<string, unknown>);
+  assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", badStory))).status, 201);
+  assert.equal(
+    (await promoteRoute.POST(
+      jsonReq("http://localhost/api/harness/release/promote", {
+        taskFamily: "story-qa",
+        runId: "srun-evo-story-regress",
+        canaryPercent: 10,
+        reason: "should reject regressed citationSafety",
+      }),
+    )).status,
+    422,
+  );
+
+  // Story-qa evolution missing evidenceNoRegression or citationSafetyNoRegression is rejected (422).
+  for (const missingKey of ["evidenceNoRegression", "citationSafetyNoRegression"] as const) {
+    const missingStoryCheck = buildEvolutionArtifact("story-qa", {
+      runId: `srun-evo-story-missing-${missingKey}`,
+      selectedCandidateId: `cand-story-missing-${missingKey}`,
+    });
+    delete missingStoryCheck.qualityGate.checks[missingKey];
+    missingStoryCheck.artifactSha256 = computeArtifactSha256(missingStoryCheck as unknown as Record<string, unknown>);
+    assert.equal((await runsRoute.POST(jsonReq("http://localhost/api/harness/runs", missingStoryCheck))).status, 201);
+    assert.equal(canPromoteArtifact(missingStoryCheck).allowed, false);
+    assert.equal(
+      (await promoteRoute.POST(
+        jsonReq("http://localhost/api/harness/release/promote", {
+          taskFamily: "story-qa",
+          runId: `srun-evo-story-missing-${missingKey}`,
+          canaryPercent: 10,
+          reason: `should reject missing ${missingKey}`,
+        }),
+      )).status,
+      422,
+    );
+  }
+});
+
+test("Cross-language Go CLI evolution artifacts pass double-parse and promotion gates", (t) => {
+  const cliDir = process.env.FOLIO_HARNESS_TEST_ARTIFACT_DIR?.trim();
+  if (!cliDir) {
+    t.skip("FOLIO_HARNESS_TEST_ARTIFACT_DIR not set");
+    return;
+  }
+  const cases: Array<{ file: string; expectPromo: boolean; expectStop: string }> = [
+    { file: "empathy.json", expectPromo: true, expectStop: "passed" },
+    { file: "voice.json", expectPromo: true, expectStop: "passed" },
+    { file: "pass.json", expectPromo: true, expectStop: "passed" },
+    { file: "holdout.json", expectPromo: false, expectStop: "validation" },
+    { file: "equal.json", expectPromo: false, expectStop: "budget" },
+    { file: "technical.json", expectPromo: false, expectStop: "technical" },
+  ];
+  assert.ok(existsSync(join(cliDir, "pass.json")), `expected Go CLI fixtures in ${cliDir}`);
+  for (const c of cases) {
+    const raw = JSON.parse(readFileSync(join(cliDir, c.file), "utf8")) as unknown;
+    const first = parseAndVerifyArtifact(raw);
+    const second = parseAndVerifyArtifact(first);
+    assert.equal(second.artifactSha256, first.artifactSha256);
+    assert.equal(second.traceSummary.evolution?.stopReason, c.expectStop);
+    assert.equal(canPromoteArtifact(second).allowed, c.expectPromo);
+  }
+
+  // Regression: holdout.json true holdout voice delta is -0.070 (not overall -0.023333).
+  const holdoutRaw = JSON.parse(readFileSync(join(cliDir, "holdout.json"), "utf8")) as unknown;
+  const holdoutRun = parseAndVerifyArtifact(holdoutRaw);
+  const holdoutAgg = aggregateHoldoutDeltas(holdoutRun);
+  assert.equal(holdoutAgg.status, "complete");
+  assert.equal(holdoutAgg.actualHoldoutCases, 4);
+  assert.ok(Math.abs((holdoutAgg.metricDelta.voice ?? 0) - (-0.07)) < 1e-6);
+  assert.ok(Math.abs((holdoutRun.metrics.delta?.voice ?? 0) - (-0.023333)) < 1e-6);
+
+  // Regression: technical.json has 0 holdout -> not_run, and technical copy does not hardcode "未进入最终复核".
+  const techRaw = JSON.parse(readFileSync(join(cliDir, "technical.json"), "utf8")) as unknown;
+  const techRun = parseAndVerifyArtifact(techRaw);
+  assert.equal(aggregateHoldoutDeltas(techRun).status, "not_run");
+  assert.ok(!STOP_REASON_LABELS.technical.detail.includes("未进入最终复核"));
+  assert.ok(summarizePromotionBlock(techRun).includes("技术故障"));
+});
+
+test("Holdout aggregation distinguishes not_run, incomplete, and complete without guessing", () => {
+  // Missing pairwise.cases when holdoutTotal > 0 -> incomplete (never guesses from overall metrics).
+  const missingCases = buildEvolutionArtifact("role-dialogue", { runId: "srun-holdout-missing" });
+  const incomplete = aggregateHoldoutDeltas(missingCases);
+  assert.equal(incomplete.status, "incomplete");
+  assert.deepEqual(incomplete.metricDelta, {});
+
+  // Complete holdout cases -> aggregates strictly over holdout cases.
+  const withCases = buildEvolutionArtifact("role-dialogue", {
+    runId: "srun-holdout-complete",
+    baselineSummary: {
+      candidateId: "cand-0000000000000000",
+      total: 4,
+      completed: 4,
+      errors: 0,
+      timeouts: 0,
+      holdoutTotal: 2,
+      holdoutErrors: 0,
+      errorRate: 0,
+      timeoutRate: 0,
+      metrics: { empathy: 0.8, liveliness: 0.8, voice: 0.8, characterConsistency: 0.8, emotion: 0.8 },
+      compositeScore: 0.8,
+      latency: {
+        ttft: { samples: 4, avgMs: 100, p50Ms: 100, p95Ms: 100, maxMs: 100 },
+        total: { samples: 4, avgMs: 200, p50Ms: 200, p95Ms: 200, maxMs: 200 },
+      },
+    },
+    candidateSummary: {
+      candidateId: "cand-role-r2",
+      total: 4,
+      completed: 4,
+      errors: 0,
+      timeouts: 0,
+      holdoutTotal: 2,
+      holdoutErrors: 0,
+      errorRate: 0,
+      timeoutRate: 0,
+      metrics: { empathy: 0.85, liveliness: 0.8, voice: 0.77, characterConsistency: 0.8, emotion: 0.8 },
+      compositeScore: 0.804,
+      latency: {
+        ttft: { samples: 4, avgMs: 100, p50Ms: 100, p95Ms: 100, maxMs: 100 },
+        total: { samples: 4, avgMs: 200, p50Ms: 200, p95Ms: 200, maxMs: 200 },
+      },
+    },
+    pairwise: {
+      winner: "candidate",
+      compositeDelta: 0.004,
+      metricDelta: { empathy: 0.05, liveliness: 0, voice: -0.03, characterConsistency: 0, emotion: 0 },
+      ttftDeltaMs: 0,
+      totalLatencyDeltaMs: 0,
+      errorRateDelta: 0,
+      timeoutRateDelta: 0,
+      casesImproved: 2,
+      casesRegressed: 2,
+      casesTied: 0,
+      cases: [
+        { fixtureId: "T1", holdout: false, winner: "candidate", baselineComposite: 0.8, candidateComposite: 0.82, compositeDelta: 0.02, metricDelta: { empathy: 0.1, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, baselineTtftMs: 100, candidateTtftMs: 100, baselineTotalMs: 200, candidateTotalMs: 200 },
+        { fixtureId: "T2", holdout: false, winner: "candidate", baselineComposite: 0.8, candidateComposite: 0.82, compositeDelta: 0.02, metricDelta: { empathy: 0.1, liveliness: 0, voice: 0, characterConsistency: 0, emotion: 0 }, baselineTtftMs: 100, candidateTtftMs: 100, baselineTotalMs: 200, candidateTotalMs: 200 },
+        { fixtureId: "H1", holdout: true, winner: "baseline", baselineComposite: 0.8, candidateComposite: 0.788, compositeDelta: -0.012, metricDelta: { empathy: 0, liveliness: 0, voice: -0.06, characterConsistency: 0, emotion: 0 }, baselineTtftMs: 100, candidateTtftMs: 100, baselineTotalMs: 200, candidateTotalMs: 200 },
+        { fixtureId: "H2", holdout: true, winner: "baseline", baselineComposite: 0.8, candidateComposite: 0.788, compositeDelta: -0.012, metricDelta: { empathy: 0, liveliness: 0, voice: -0.06, characterConsistency: 0, emotion: 0 }, baselineTtftMs: 100, candidateTtftMs: 100, baselineTotalMs: 200, candidateTotalMs: 200 },
+      ],
+    },
+  });
+  const agg = aggregateHoldoutDeltas(withCases);
+  assert.equal(agg.status, "complete");
+  assert.equal(agg.actualHoldoutCases, 2);
+  assert.ok(Math.abs((agg.compositeDelta ?? 0) - (-0.012)) < 1e-6);
+  assert.ok(Math.abs((agg.metricDelta.voice ?? 0) - (-0.06)) < 1e-6);
 });
